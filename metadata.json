@@ -1,0 +1,6 @@
+{
+  "name": "Bharatiya Rail Control — Indian Railway Station Master Simulator",
+  "description": "Playable Indian Railway Station Master Simulator featuring all-India station selection, elevated station overview and control room views, AI automatic route proposals, player-controlled interlocking signals, and Hindi AI walkie-talkie communication with English subtitles.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
