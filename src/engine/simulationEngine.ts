@@ -12,6 +12,7 @@ import {
   StationDefinition,
   TimeOfDay,
   TimetableEntry,
+  UpcomingStopInfo,
   WeatherCondition,
 } from './types';
 import {
@@ -19,7 +20,10 @@ import {
   formatSimTime,
   lockAcceptedRoute,
 } from './safetyEngine';
-import { generateRouteProposalForTrain } from './routePlannerAI';
+import {
+  generateRouteProposalForTrain,
+  getTrainPriorityRank,
+} from './routePlannerAI';
 
 export interface SimTickSideEffect {
   radioTrigger?: {
@@ -46,6 +50,12 @@ export interface SimTickSideEffect {
   soundTrigger?: 'HORN' | 'CHIME' | 'POINT_LOCK' | 'ALERT' | 'BRAKE';
 }
 
+export interface SpawnTrainOptions {
+  forcedTemplateNumber?: string;
+  forcedRequiresStop?: boolean;
+  forcedSegmentId?: string;
+}
+
 function getStartSecondsForTimeOfDay(tod: TimeOfDay): number {
   switch (tod) {
     case 'MORNING':
@@ -57,6 +67,54 @@ function getStartSecondsForTimeOfDay(tod: TimeOfDay): number {
     case 'NIGHT':
       return 23 * 3600 + 10 * 60;
   }
+}
+
+function buildUpcomingStops(
+  station: StationDefinition,
+  direction: 'UP' | 'DOWN',
+  requiresStop: boolean,
+  destinationName: string
+): UpcomingStopInfo[] {
+  const prevRaw =
+    direction === 'UP'
+      ? station.upCorridor.split('/')[0].trim()
+      : station.downCorridor.split('/')[0].trim();
+  const nextRaw =
+    direction === 'UP'
+      ? station.downCorridor.split('/')[0].trim()
+      : station.upCorridor.split('/')[0].trim();
+
+  const stops: UpcomingStopInfo[] = [
+    {
+      stationCode: station.code,
+      stationName: `${station.name} (Current)`,
+      scheduledStop: requiresStop,
+    },
+  ];
+
+  if (nextRaw && nextRaw !== station.name) {
+    stops.push({
+      stationCode: nextRaw.slice(0, 4).toUpperCase().replace(/[^A-Z]/g, '') || 'NXT',
+      stationName: nextRaw,
+      scheduledStop: true,
+    });
+  }
+
+  if (destinationName && destinationName !== nextRaw) {
+    stops.push({
+      stationCode: destinationName.slice(0, 4).toUpperCase().replace(/[^A-Z]/g, '') || 'DST',
+      stationName: `${destinationName} (Terminus)`,
+      scheduledStop: true,
+    });
+  } else if (prevRaw && stops.length < 2) {
+    stops.push({
+      stationCode: 'TER',
+      stationName: `${prevRaw} Corridor`,
+      scheduledStop: true,
+    });
+  }
+
+  return stops;
 }
 
 export function createInitialSimulationState(
@@ -103,6 +161,8 @@ export function createInitialSimulationState(
     trains: [],
     timetable: initialTimetable,
     proposals: [],
+    rejectedProposalsByTrain: {},
+    completedTrainLogs: [],
     incidents: [],
     signalHistory: [],
     selectedTrainId: null,
@@ -162,28 +222,37 @@ function getSpawnIntervalSec(
 export function spawnTrainIntoState(
   state: SimulationState,
   forcedDirection?: 'UP' | 'DOWN',
-  forcePassengerStop = false
+  forcePassengerStop = false,
+  options?: SpawnTrainOptions
 ): { state: SimulationState; spawnedTrain: ActiveTrain | null } {
   const isSingleLine =
     state.station.layoutType === 'SINGLE_LINE_CROSSING' || state.station.platforms <= 3;
 
   const direction: 'UP' | 'DOWN' = forcedDirection ?? (Math.random() < 0.52 ? 'UP' : 'DOWN');
 
-  const approachSegId = isSingleLine
+  // Support multi-berth outer approach & designated holding tracks so multiple trains can wait outside independently
+  const candidateApproachSegIds = options?.forcedSegmentId
+    ? [options.forcedSegmentId]
+    : isSingleLine
     ? direction === 'UP'
-      ? 'BLK_W_OUTER'
-      : 'BLK_E_OUTER'
+      ? ['BLK_W_OUTER', 'BLK_W_PRE', 'BLK_W_HOLD']
+      : ['BLK_E_OUTER', 'BLK_E_PRE', 'BLK_E_HOLD']
     : direction === 'UP'
-    ? 'UP_APP_OUTER'
-    : 'DN_APP_OUTER';
+    ? ['UP_APP_OUTER', 'UP_APP_PRE', 'UP_HOLD_OUTER']
+    : ['DN_APP_OUTER', 'DN_APP_PRE', 'DN_HOLD_OUTER'];
 
-  const approachSeg = state.segments.find((s) => s.id === approachSegId);
-  if (!approachSeg || approachSeg.occupiedByTrainId || approachSeg.obstructed) {
+  const approachSeg = candidateApproachSegIds
+    .map((id) => state.segments.find((s) => s.id === id))
+    .find((s) => s && !s.occupiedByTrainId && !s.obstructed);
+
+  if (!approachSeg) {
     return { state, spawnedTrain: null };
   }
+  const approachSegId = approachSeg.id;
 
   const activeNums = new Set(state.trains.map((t) => t.number));
   const pool = INDIAN_TRAINS_CATALOG.filter((t) => {
+    if (options?.forcedTemplateNumber && t.number === options.forcedTemplateNumber) return true;
     if (activeNums.has(t.number)) return false;
     if (forcePassengerStop && t.category === 'FREIGHT') return false;
     if (state.scenario?.freightBias && Math.random() < 0.55) {
@@ -193,12 +262,34 @@ export function spawnTrainIntoState(
   });
 
   const template =
+    (options?.forcedTemplateNumber
+      ? INDIAN_TRAINS_CATALOG.find((t) => t.number === options.forcedTemplateNumber)
+      : undefined) ||
     (forcePassengerStop
       ? pool.find((t) => t.number === '12727') || pool[0]
-      : pool[Math.floor(Math.random() * pool.length)]) || INDIAN_TRAINS_CATALOG[0];
+      : pool[Math.floor(Math.random() * pool.length)]) ||
+    INDIAN_TRAINS_CATALOG[0];
 
-  const isFreight = template.category === 'FREIGHT';
-  const requiresStop = forcePassengerStop ? true : isFreight ? Math.random() < 0.5 : true;
+  // Deterministic stop assignment: scheduled stops never randomly vanish.
+  // At small HALTs, premium Superfast/Rajdhani/Shatabdi/Vande Bharat and Freight run non-stop unless forced.
+  const isPremiumExpress =
+    template.category === 'VANDE_BHARAT' ||
+    template.category === 'RAJDHANI' ||
+    template.category === 'SHATABDI' ||
+    template.category === 'SUPERFAST';
+  const defaultRequiresStop =
+    state.station.stationCategory === 'HALT' && (isPremiumExpress || template.category === 'FREIGHT')
+      ? false
+      : template.category === 'FREIGHT'
+      ? false
+      : true;
+  const requiresStop =
+    options?.forcedRequiresStop !== undefined
+      ? options.forcedRequiresStop
+      : forcePassengerStop
+      ? true
+      : defaultRequiresStop;
+
   const baseDelay = state.scenario?.delayBiasMinutes ?? 0;
   const delayMin =
     state.difficulty === 'BEGINNER'
@@ -209,7 +300,7 @@ export function spawnTrainIntoState(
       ? Math.floor(Math.random() * 12) + 2
       : 0;
 
-  const trainId = `TRN-${template.number}-${Math.floor(state.simTimeSec)}`;
+  const trainId = `TRN-${template.number}-${Math.floor(state.simTimeSec)}-${state.trains.length}`;
   const startProgress = 0.08;
   const x = approachSeg.x1 + (approachSeg.x2 - approachSeg.x1) * startProgress;
   const y = approachSeg.y1 + (approachSeg.y2 - approachSeg.y1) * startProgress;
@@ -217,6 +308,14 @@ export function spawnTrainIntoState(
 
   const schedArr = state.simTimeSec + 25;
   const schedDep = schedArr + (requiresStop ? Math.max(16, template.defaultStopMinutes * 4) : 12);
+  const initialSpeed = Math.min(80, template.maxSpeedKmh * 0.72);
+  const simTimeStr = formatSimTime(state.simTimeSec);
+  const originName = direction === 'UP' ? state.station.upCorridor.split('/')[0].trim() : template.origin;
+  const destinationName =
+    direction === 'UP' ? state.station.downCorridor.split('/')[0].trim() : template.destination;
+
+  const isSpawnedInHoldOrPre =
+    approachSegId.includes('PRE') || approachSegId.includes('HOLD');
 
   const newTrain: ActiveTrain = {
     id: trainId,
@@ -225,12 +324,12 @@ export function spawnTrainIntoState(
     category: template.category,
     locoClass: template.locoClass,
     direction,
-    origin: direction === 'UP' ? state.station.upCorridor.split('/')[0].trim() : template.origin,
-    destination:
-      direction === 'UP' ? state.station.downCorridor.split('/')[0].trim() : template.destination,
+    origin: originName,
+    destination: destinationName,
     maxSpeedKmh: template.maxSpeedKmh,
-    currentSpeedKmh: Math.min(80, template.maxSpeedKmh * 0.72),
+    currentSpeedKmh: initialSpeed,
     lengthCoaches: template.lengthCoaches,
+    priorityRank: getTrainPriorityRank(template.category),
     scheduledArrivalSec: schedArr,
     estimatedArrivalSec: schedArr + delayMin * 60,
     scheduledDepartureSec: schedDep,
@@ -247,6 +346,24 @@ export function spawnTrainIntoState(
         ? 14
         : 16 + template.defaultStopMinutes * 2
       : 0,
+    holdingSinceSimSec: isSpawnedInHoldOrPre ? state.simTimeSec : null,
+    holdingReason: isSpawnedInHoldOrPre
+      ? 'Outer approach occupied — staged outside station limits'
+      : null,
+    holdingLocationLabel: isSpawnedInHoldOrPre ? approachSeg.label : null,
+    overtakeHoldUntilSec: null,
+    overtakeTargetTrainNumber: null,
+    upcomingStops: buildUpcomingStops(state.station, direction, requiresStop, destinationName),
+    movementHistory: [
+      {
+        simTimeStr,
+        event: isSpawnedInHoldOrPre
+          ? `Staged outside on ${approachSeg.label}`
+          : `Approaching ${state.station.code} outer section`,
+        segmentLabel: approachSeg.label,
+        speedKmh: Math.round(initialSpeed),
+      },
+    ],
     guardReadyReported: false,
     approachReported: false,
     hornPlayed: false,
@@ -285,12 +402,12 @@ export function spawnTrainIntoState(
   const nextEvents: OperationalEvent[] = [
     {
       id: `ev-arr-${trainId}`,
-      simTimeStr: formatSimTime(state.simTimeSec),
+      simTimeStr,
       severity: delayMin > 5 ? 'WARNING' : 'INFO',
       title: `Train ${newTrain.number} ${newTrain.name} Approaching (${direction})`,
       detail: `${newTrain.locoClass} · ${
         requiresStop ? 'Scheduled Halt' : 'Non-Stop Through Run'
-      }${delayMin > 0 ? ` · Running ${delayMin} min late` : ''}.`,
+      }${delayMin > 0 ? ` · Running ${delayMin} min late` : ''} · ${approachSeg.label}.`,
     },
     ...state.events.slice(0, 35),
   ];
@@ -408,42 +525,86 @@ export function rejectRouteProposal(
     };
   }
 
-  const train = state.trains.find((t) => t.id === proposal.trainId);
+  const timeStr = formatSimTime(state.simTimeSec);
+  const sigKey =
+    proposal.signatureKey ?? `${proposal.purpose}:${proposal.targetPlatform ?? 'NONE'}`;
+  const prevRejected = state.rejectedProposalsByTrain[proposal.trainId] ?? [];
+  const updatedRejectedForTrain = prevRejected.includes(sigKey)
+    ? prevRejected
+    : [...prevRejected, sigKey];
+
   const clearedSegments = state.segments.map((s) =>
     s.proposedByRouteId === proposal.id ? { ...s, proposedByRouteId: null } : s
   );
 
+  // Rejected train immediately halts safely and never gets auto-activated or overridden by priority
+  const haltedTrains = state.trains.map((t) => {
+    if (t.id !== proposal.trainId) return t;
+    const segLabel =
+      state.segments.find((s) => s.id === t.currentSegmentId)?.label ?? t.currentSegmentId;
+    return {
+      ...t,
+      status: t.status === 'APPROACHING' ? ('WAITING_ROUTE' as const) : t.status,
+      currentSpeedKmh: 0,
+      lockedRouteId: null,
+      routeSegmentQueue: [],
+      holdingSinceSimSec: t.holdingSinceSimSec ?? state.simTimeSec,
+      holdingLocationLabel: t.holdingLocationLabel ?? segLabel,
+      holdingReason: `Route rejected by Station Master (${proposal.summary})`,
+      movementHistory: [
+        ...t.movementHistory,
+        {
+          simTimeStr: timeStr,
+          event: `Route rejected: ${proposal.summary} — train held safely`,
+          segmentLabel: segLabel,
+          speedKmh: 0,
+        },
+      ],
+    };
+  });
+
   let nextState: SimulationState = {
     ...state,
     segments: clearedSegments,
+    trains: haltedTrains,
     proposals: state.proposals.map((p) =>
       p.id === proposal.id ? { ...p, status: 'REJECTED' } : p
     ),
+    rejectedProposalsByTrain: {
+      ...state.rejectedProposalsByTrain,
+      [proposal.trainId]: updatedRejectedForTrain,
+    },
     performance: {
       ...state.performance,
       routesRejected: state.performance.routesRejected + 1,
     },
   };
 
+  const train = nextState.trains.find((t) => t.id === proposal.trainId);
   let alternativeProposal: ReturnType<typeof generateRouteProposalForTrain> = null;
   if (train) {
     const excluded = proposal.targetPlatform !== null ? [proposal.targetPlatform] : [];
-    alternativeProposal = generateRouteProposalForTrain(nextState, train, excluded);
+    alternativeProposal = generateRouteProposalForTrain(
+      nextState,
+      train,
+      excluded,
+      updatedRejectedForTrain
+    );
     if (alternativeProposal) {
       nextState = attachProposalToState(nextState, alternativeProposal);
     }
   }
 
   const explanation = alternativeProposal
-    ? `Route to Platform ${proposal.targetPlatform ?? 'Main'} declined. AI recalculated safe alternative: ${alternativeProposal.summary}.`
-    : `Route declined. No alternate clear platform is currently available — train will hold safely at RED Home Signal until a track clears.`;
+    ? `Route declined (${proposal.summary}). AI proposed safe alternative: ${alternativeProposal.summary}.`
+    : `Route declined. Train ${proposal.trainNumber} remains safely stopped outside signals; no alternate route proposed unless tracks change or you re-request AI routing.`;
 
   nextState = {
     ...nextState,
     events: [
       {
         id: `ev-rej-${proposal.id}`,
-        simTimeStr: formatSimTime(nextState.simTimeSec),
+        simTimeStr: timeStr,
         severity: 'WARNING',
         title: `Route Rejected for Train ${proposal.trainNumber}`,
         detail: explanation,
@@ -460,6 +621,41 @@ export function rejectRouteProposal(
   };
 }
 
+export function requestAlternateRouteProposal(
+  state: SimulationState,
+  trainId: string
+): { state: SimulationState; proposal: ReturnType<typeof generateRouteProposalForTrain> } {
+  const train = state.trains.find((t) => t.id === trainId);
+  if (!train || train.lockedRouteId || train.brokenDown) {
+    return { state, proposal: null };
+  }
+
+  const nextRejectedMap = { ...state.rejectedProposalsByTrain };
+  delete nextRejectedMap[trainId];
+
+  const cleanState: SimulationState = {
+    ...state,
+    rejectedProposalsByTrain: nextRejectedMap,
+  };
+
+  const hasPending = cleanState.proposals.some(
+    (p) => p.trainId === trainId && p.status === 'PROPOSED'
+  );
+  if (hasPending) {
+    return { state: cleanState, proposal: null };
+  }
+
+  const proposal = generateRouteProposalForTrain(cleanState, train, [], []);
+  if (!proposal) {
+    return { state: cleanState, proposal: null };
+  }
+
+  return {
+    state: attachProposalToState(cleanState, proposal),
+    proposal,
+  };
+}
+
 export function changeSignalAspect(
   state: SimulationState,
   signalId: string,
@@ -467,10 +663,11 @@ export function changeSignalAspect(
 ): { state: SimulationState; allowed: boolean; reason: string } {
   const { allowed, feedback } = evaluateSignalChange(state, signalId, targetAspect);
   const sigObj = state.signals.find((s) => s.id === signalId);
+  const timeStr = formatSimTime(state.simTimeSec);
 
   const historyEntry = {
     id: `sh-${Date.now()}-${Math.floor(Math.random() * 999)}`,
-    simTimeStr: formatSimTime(state.simTimeSec),
+    simTimeStr: timeStr,
     signalId,
     signalName: sigObj?.name ?? signalId,
     requestedAspect: targetAspect,
@@ -494,7 +691,7 @@ export function changeSignalAspect(
         events: [
           {
             id: `ev-il-${Date.now()}`,
-            simTimeStr: formatSimTime(state.simTimeSec),
+            simTimeStr: timeStr,
             severity: 'CRITICAL',
             title: `Interlocking Blocked ${targetAspect} on ${sigObj?.name ?? signalId}`,
             detail: feedback.reason,
@@ -515,19 +712,53 @@ export function changeSignalAspect(
     s.id === signalId ? { ...s, aspect: targetAspect } : s
   );
 
+  const activeRoute = sigObj?.lockedRouteId
+    ? state.proposals.find((p) => p.id === sigObj.lockedRouteId && p.status === 'ACCEPTED')
+    : undefined;
+
   const nextTrains = state.trains.map((t) => {
     if (
       sigObj?.lockedRouteId &&
       t.lockedRouteId === sigObj.lockedRouteId &&
       targetAspect !== 'RED'
     ) {
+      const segLabel =
+        state.segments.find((s) => s.id === t.currentSegmentId)?.label ?? t.currentSegmentId;
+      const moveLog = {
+        simTimeStr: timeStr,
+        event: `Signal ${sigObj.name} cleared to ${targetAspect}`,
+        segmentLabel: segLabel,
+        speedKmh: Math.round(t.currentSpeedKmh),
+      };
+
       if (t.status === 'READY_FOR_DEPARTURE') {
-        return { ...t, status: 'DEPARTING' as const };
-      }
-      if (t.status === 'WAITING_SIGNAL') {
         return {
           ...t,
-          status: t.requiresStop ? ('ENTERING_STATION' as const) : ('THROUGH_PASS' as const),
+          status: 'DEPARTING' as const,
+          holdingReason: null,
+          movementHistory: [...t.movementHistory, moveLog],
+        };
+      }
+      if (t.status === 'WAITING_SIGNAL') {
+        const nextStatus =
+          activeRoute?.purpose === 'HOLD_OUTSIDE'
+            ? ('ENTERING_STATION' as const)
+            : activeRoute?.purpose === 'THROUGH' || !t.requiresStop
+            ? ('THROUGH_PASS' as const)
+            : ('ENTERING_STATION' as const);
+
+        return {
+          ...t,
+          status: nextStatus,
+          holdingReason:
+            activeRoute?.purpose === 'HOLD_OUTSIDE' ? t.holdingReason : null,
+          movementHistory: [...t.movementHistory, moveLog],
+        };
+      }
+      if (t.status === 'THROUGH_PASS') {
+        return {
+          ...t,
+          movementHistory: [...t.movementHistory, moveLog],
         };
       }
     }
@@ -786,9 +1017,7 @@ function triggerDynamicIncident(state: SimulationState): {
         incident: inc,
         state: {
           ...state,
-          trains: state.trains.map((t) =>
-            t.id === stoppedTrain.id ? { ...t, brokenDown: true } : t
-          ),
+          trains: nextTrainsWithBreakdown(state.trains, stoppedTrain.id),
           incidents: [inc, ...state.incidents],
           events: [
             {
@@ -839,6 +1068,10 @@ function triggerDynamicIncident(state: SimulationState): {
   }
 
   return { state, incident: null };
+}
+
+function nextTrainsWithBreakdown(trains: ActiveTrain[], trainId: string): ActiveTrain[] {
+  return trains.map((t) => (t.id === trainId ? { ...t, brokenDown: true } : t));
 }
 
 export function stepSimulation(
@@ -948,26 +1181,7 @@ export function stepSimulation(
     };
   }
 
-  // Generate AI route proposals for waiting trains
-  for (const train of state.trains) {
-    if (
-      (train.status === 'APPROACHING' ||
-        train.status === 'WAITING_ROUTE' ||
-        train.status === 'READY_FOR_DEPARTURE') &&
-      !train.lockedRouteId &&
-      !train.brokenDown
-    ) {
-      const hasPending = state.proposals.some(
-        (p) => p.trainId === train.id && p.status === 'PROPOSED'
-      );
-      if (!hasPending) {
-        const prop = generateRouteProposalForTrain(state, train);
-        if (prop) {
-          state = attachProposalToState(state, prop);
-        }
-      }
-    }
-  }
+  // Update trains first, then generate AI route proposals on the updated yard state
 
   // Update trains
   const updatedTrains: ActiveTrain[] = [];
@@ -979,9 +1193,17 @@ export function stepSimulation(
   let perf = { ...state.performance };
   const newEvents: OperationalEvent[] = [];
   let tutorialStep = state.tutorialStep;
+  const completedLogs = [...state.completedTrainLogs];
+  const nextRejectedMap = { ...state.rejectedProposalsByTrain };
+  const simTimeStr = formatSimTime(state.simTimeSec);
 
   for (const t of state.trains) {
-    const train = { ...t };
+    const train: ActiveTrain = {
+      ...t,
+      movementHistory: [...t.movementHistory],
+      upcomingStops: [...t.upcomingStops],
+      routeSegmentQueue: [...t.routeSegmentQueue],
+    };
     const currentSeg = segments.find((s) => s.id === train.currentSegmentId);
     if (!currentSeg) continue;
 
@@ -991,6 +1213,23 @@ export function stepSimulation(
       train.status === 'APPROACHING'
     ) {
       perf.totalWaitingSec += dtSec;
+      const isOutside =
+        currentSeg.id.includes('PRE') ||
+        currentSeg.id.includes('OUTER') ||
+        currentSeg.id.includes('HOLD');
+      if (isOutside && train.segmentProgress >= 0.78) {
+        if (train.holdingSinceSimSec === null) {
+          train.holdingSinceSimSec = state.simTimeSec;
+        }
+        if (!train.holdingLocationLabel) {
+          train.holdingLocationLabel = currentSeg.label;
+        }
+        if (!train.holdingReason) {
+          train.holdingReason = train.lockedRouteId
+            ? 'Holding at RED signal awaiting manual signal clearance'
+            : 'Holding outside station limits awaiting route approval';
+        }
+      }
     }
 
     if (!train.approachReported && train.segmentProgress > 0.2) {
@@ -1002,8 +1241,37 @@ export function stepSimulation(
       if (!train.brokenDown) {
         train.dwellRemainingSec = Math.max(0, train.dwellRemainingSec - dtSec);
       }
-      if (train.dwellRemainingSec <= 0 && !train.brokenDown) {
+
+      // If held in a loop for a priority overtake, verify whether faster train has cleared or timeout expired
+      let holdingForOvertake = false;
+      if (train.overtakeTargetTrainNumber) {
+        const fastTrain = state.trains.find(
+          (ft) =>
+            ft.number === train.overtakeTargetTrainNumber &&
+            ft.status !== 'CLEARED' &&
+            ft.status !== 'DEPARTING'
+        );
+        if (fastTrain && state.simTimeSec < (train.overtakeHoldUntilSec ?? 0)) {
+          holdingForOvertake = true;
+          train.holdingSinceSimSec = train.holdingSinceSimSec ?? state.simTimeSec;
+          train.holdingLocationLabel = currentSeg.label;
+          train.holdingReason = `Holding on ${currentSeg.label} for overtake by Train ${fastTrain.number} ${fastTrain.name}`;
+        } else {
+          train.overtakeTargetTrainNumber = null;
+          train.overtakeHoldUntilSec = null;
+          train.holdingReason = null;
+          train.holdingSinceSimSec = null;
+        }
+      }
+
+      if (train.dwellRemainingSec <= 0 && !train.brokenDown && !holdingForOvertake) {
         train.status = 'READY_FOR_DEPARTURE';
+        train.movementHistory.push({
+          simTimeStr,
+          event: `Dwell complete at PF-${train.assignedPlatform ?? ''} — ready for departure`,
+          segmentLabel: currentSeg.label,
+          speedKmh: 0,
+        });
         if (!train.guardReadyReported) {
           train.guardReadyReported = true;
           if (state.tutorialActive && tutorialStep === 5) {
@@ -1031,7 +1299,7 @@ export function stepSimulation(
           });
           newEvents.push({
             id: `ev-dep-req-${train.id}`,
-            simTimeStr: formatSimTime(state.simTimeSec),
+            simTimeStr,
             severity: 'INFO',
             title: `Train ${train.number} Ready for Departure (PF-${train.assignedPlatform})`,
             detail:
@@ -1047,11 +1315,21 @@ export function stepSimulation(
       (s) => s.segmentId === currentSeg.id && s.direction === train.direction
     );
 
+    const activeLockedRoute = train.lockedRouteId
+      ? state.proposals.find((p) => p.id === train.lockedRouteId)
+      : undefined;
+
     const isStoppingOnThisPlatform =
       currentSeg.isPlatformTrack &&
       train.requiresStop &&
       train.assignedPlatform === currentSeg.platformNumber &&
-      train.status === 'ENTERING_STATION';
+      train.status === 'ENTERING_STATION' &&
+      activeLockedRoute?.purpose !== 'HOLD_OUTSIDE';
+
+    const isHoldingRouteCompletedOutside =
+      activeLockedRoute?.purpose === 'HOLD_OUTSIDE' &&
+      train.routeSegmentQueue.length === 0 &&
+      (currentSeg.id.includes('HOLD') || currentSeg.id.includes('OUTER'));
 
     let targetSpeedKmh = Math.min(train.maxSpeedKmh, currentSeg.speedLimitKmh) * weatherFactor;
 
@@ -1062,6 +1340,16 @@ export function stepSimulation(
         train.segmentProgress = 0.62;
         train.currentSpeedKmh = 0;
         train.status = 'STOPPED_AT_PLATFORM';
+        train.holdingSinceSimSec = train.overtakeTargetTrainNumber ? state.simTimeSec : null;
+        train.holdingReason = train.overtakeTargetTrainNumber
+          ? `Loop hold for overtake by Train ${train.overtakeTargetTrainNumber}`
+          : null;
+        train.movementHistory.push({
+          simTimeStr,
+          event: `Stopped at Platform ${currentSeg.platformNumber}`,
+          segmentLabel: currentSeg.label,
+          speedKmh: 0,
+        });
         if (train.lockedRouteId) {
           const oldRouteId = train.lockedRouteId;
           segments = segments.map((s) =>
@@ -1094,7 +1382,7 @@ export function stepSimulation(
         );
         newEvents.push({
           id: `ev-arrived-${train.id}`,
-          simTimeStr: formatSimTime(state.simTimeSec),
+          simTimeStr,
           severity: 'INFO',
           title: `Train ${train.number} Berthed at Platform ${currentSeg.platformNumber}`,
           detail: `${train.name} halted safely at Platform ${currentSeg.platformNumber}. Passenger boarding underway.`,
@@ -1102,6 +1390,39 @@ export function stepSimulation(
         updatedTrains.push(train);
         continue;
       } else if (train.segmentProgress > 0.25) {
+        targetSpeedKmh = Math.min(targetSpeedKmh, 28);
+      }
+    } else if (isHoldingRouteCompletedOutside) {
+      if (train.segmentProgress >= 0.82) {
+        train.segmentProgress = 0.82;
+        train.currentSpeedKmh = 0;
+        const oldRouteId = train.lockedRouteId;
+        if (oldRouteId) {
+          segments = segments.map((s) =>
+            s.lockedByRouteId === oldRouteId ? { ...s, lockedByRouteId: null } : s
+          );
+          points = points.map((p) =>
+            p.lockedByRouteId === oldRouteId ? { ...p, locked: false, lockedByRouteId: null } : p
+          );
+          signals = signals.map((s) =>
+            s.lockedRouteId === oldRouteId ? { ...s, lockedRouteId: null, aspect: 'RED' } : s
+          );
+          train.lockedRouteId = null;
+        }
+        train.status = 'WAITING_ROUTE';
+        train.holdingSinceSimSec = train.holdingSinceSimSec ?? state.simTimeSec;
+        train.holdingLocationLabel = currentSeg.label;
+        train.holdingReason =
+          train.holdingReason ?? `Holding outside station at ${currentSeg.label}`;
+        train.movementHistory.push({
+          simTimeStr,
+          event: `Holding outside station at ${currentSeg.label}`,
+          segmentLabel: currentSeg.label,
+          speedKmh: 0,
+        });
+        updatedTrains.push(train);
+        continue;
+      } else if (train.segmentProgress > 0.4) {
         targetSpeedKmh = Math.min(targetSpeedKmh, 28);
       }
     } else if (exitSignal) {
@@ -1112,6 +1433,11 @@ export function stepSimulation(
           train.currentSpeedKmh = 0;
           if (train.status === 'APPROACHING') {
             train.status = train.lockedRouteId ? 'WAITING_SIGNAL' : 'WAITING_ROUTE';
+            train.holdingSinceSimSec = train.holdingSinceSimSec ?? state.simTimeSec;
+            train.holdingLocationLabel = currentSeg.label;
+            train.holdingReason = train.lockedRouteId
+              ? `Holding at ${exitSignal.name} (RED)`
+              : `Stopped outside ${exitSignal.name} awaiting route approval`;
           }
           timetable = timetable.map((tt) =>
             tt.trainNumber === train.number && tt.status !== 'ARRIVED'
@@ -1128,8 +1454,10 @@ export function stepSimulation(
       train.routeSegmentQueue.length === 0 &&
       currentSeg.nextSegmentIds.length > 0 &&
       !currentSeg.id.includes('DEP_OUTER') &&
-      !currentSeg.id.includes('BLK_E_OUTER') &&
-      !currentSeg.id.includes('BLK_W_OUTER')
+      !(
+        (train.status === 'DEPARTING' || train.status === 'THROUGH_PASS') &&
+        (currentSeg.id === 'BLK_E_OUTER' || currentSeg.id === 'BLK_W_OUTER')
+      )
     ) {
       if (train.segmentProgress >= 0.85) {
         train.segmentProgress = 0.85;
@@ -1162,6 +1490,7 @@ export function stepSimulation(
     if (train.segmentProgress >= 1.0) {
       const nextSegId = train.routeSegmentQueue.shift();
       if (nextSegId) {
+        const nextSegObj = segments.find((s) => s.id === nextSegId);
         segments = segments.map((s) => {
           if (s.id === currentSeg.id) {
             return { ...s, occupiedByTrainId: null, lockedByRouteId: null };
@@ -1198,6 +1527,16 @@ export function stepSimulation(
         train.segmentProgress = 0.02;
         train.hornPlayed = false;
 
+        train.movementHistory.push({
+          simTimeStr,
+          event:
+            train.status === 'THROUGH_PASS' && nextSegObj?.isPlatformTrack
+              ? `Passing non-stop through ${nextSegObj.label}`
+              : `Entered ${nextSegObj?.label ?? nextSegId}`,
+          segmentLabel: nextSegObj?.label ?? nextSegId,
+          speedKmh: Math.round(train.currentSpeedKmh),
+        });
+
         if (
           nextSegId.includes('DEP_OUTER') ||
           (train.status === 'DEPARTING' &&
@@ -1220,6 +1559,9 @@ export function stepSimulation(
             points = points.map((p) =>
               p.lockedByRouteId === rid ? { ...p, locked: false, lockedByRouteId: null } : p
             );
+            signals = signals.map((s) =>
+              s.lockedRouteId === rid ? { ...s, lockedRouteId: null, aspect: 'RED' } : s
+            );
           }
 
           const onTime = train.delayMinutes <= 3;
@@ -1227,6 +1569,26 @@ export function stepSimulation(
           if (onTime) perf.onTimeCount += 1;
           else perf.delayedCount += 1;
           perf.score += onTime ? 25 : 15;
+
+          train.movementHistory.push({
+            simTimeStr,
+            event:
+              train.status === 'THROUGH_PASS'
+                ? `Cleared ${state.station.code} non-stop`
+                : `Departed ${state.station.code} and cleared section`,
+            segmentLabel: currentSeg.label,
+            speedKmh: Math.round(train.currentSpeedKmh),
+          });
+
+          completedLogs.unshift({
+            id: train.id,
+            trainNumber: train.number,
+            trainName: train.name,
+            category: train.category,
+            status: 'CLEARED',
+            movementHistory: train.movementHistory,
+          });
+          delete nextRejectedMap[train.id];
 
           timetable = timetable.map((tt) =>
             tt.trainNumber === train.number ? { ...tt, status: 'DEPARTED' } : tt
@@ -1238,7 +1600,7 @@ export function stepSimulation(
 
           newEvents.push({
             id: `ev-clr-${train.id}`,
-            simTimeStr: formatSimTime(state.simTimeSec),
+            simTimeStr,
             severity: 'INFO',
             title: `Train ${train.number} Cleared Section Safely`,
             detail: `${train.name} departed ${state.station.code} cleanly (+${onTime ? 25 : 15} pts).`,
@@ -1268,19 +1630,48 @@ export function stepSimulation(
     updatedTrains.push(train);
   }
 
+  let nextState: SimulationState = {
+    ...state,
+    segments,
+    signals,
+    points,
+    platforms,
+    trains: updatedTrains,
+    timetable,
+    rejectedProposalsByTrain: nextRejectedMap,
+    completedTrainLogs: completedLogs.slice(0, 25),
+    performance: perf,
+    tutorialStep,
+    events: [...newEvents, ...state.events].slice(0, 40),
+  };
+
+  // Generate AI route proposals for waiting trains (highest priority evaluated first; rejected signatures NEVER overridden)
+  const waitingTrainsSorted = [...nextState.trains]
+    .filter(
+      (train) =>
+        (train.status === 'APPROACHING' ||
+          train.status === 'WAITING_ROUTE' ||
+          train.status === 'READY_FOR_DEPARTURE') &&
+        !train.lockedRouteId &&
+        !train.brokenDown
+    )
+    .sort((a, b) => b.priorityRank - a.priorityRank);
+
+  for (const train of waitingTrainsSorted) {
+    const hasPending = nextState.proposals.some(
+      (p) => p.trainId === train.id && p.status === 'PROPOSED'
+    );
+    if (!hasPending) {
+      const rejectedSigs = nextState.rejectedProposalsByTrain[train.id] ?? [];
+      const prop = generateRouteProposalForTrain(nextState, train, [], rejectedSigs);
+      if (prop) {
+        nextState = attachProposalToState(nextState, prop);
+      }
+    }
+  }
+
   return {
     effects,
-    state: {
-      ...state,
-      segments,
-      signals,
-      points,
-      platforms,
-      trains: updatedTrains,
-      timetable,
-      performance: perf,
-      tutorialStep,
-      events: [...newEvents, ...state.events].slice(0, 40),
-    },
+    state: nextState,
   };
 }

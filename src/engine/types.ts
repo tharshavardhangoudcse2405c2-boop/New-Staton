@@ -60,10 +60,13 @@ export type IncidentType =
   | 'EMERGENCY_TRAIN'
   | 'PLATFORM_CONGESTION';
 
+export type StationCategory = 'MAJOR_TERMINAL' | 'JUNCTION' | 'INTERMEDIATE' | 'HALT';
+
 export interface StationDefinition {
   code: string;
   name: string;
   hindiName: string;
+  stationCategory: StationCategory;
   state: string;
   stateCode: string;
   zone: string;
@@ -178,7 +181,7 @@ export interface RouteProposal {
   trainId: string;
   trainNumber: string;
   trainName: string;
-  purpose: 'ARRIVAL' | 'THROUGH' | 'DEPARTURE';
+  purpose: 'ARRIVAL' | 'THROUGH' | 'DEPARTURE' | 'OVERTAKE_HOLD' | 'HOLD_OUTSIDE';
   direction: TrainDirection;
   entrySignalId: string;
   exitSignalId: string | null;
@@ -189,8 +192,27 @@ export interface RouteProposal {
   summary: string;
   safetyNote: string;
   aiReason: string;
+  isOvertakeProposal?: boolean;
+  overtakeTargetTrainNumber?: string;
+  isHoldingProposal?: boolean;
+  holdingAreaLabel?: string;
+  priorityRank?: number;
+  signatureKey?: string;
   status: 'PROPOSED' | 'ACCEPTED' | 'REJECTED';
   createdAtSimSec: number;
+}
+
+export interface TrainMovementLogEntry {
+  simTimeStr: string;
+  event: string;
+  segmentLabel: string;
+  speedKmh: number;
+}
+
+export interface UpcomingStopInfo {
+  stationCode: string;
+  stationName: string;
+  scheduledStop: boolean;
 }
 
 export interface ActiveTrain {
@@ -205,6 +227,7 @@ export interface ActiveTrain {
   maxSpeedKmh: number;
   currentSpeedKmh: number;
   lengthCoaches: number;
+  priorityRank: number;
   scheduledArrivalSec: number;
   estimatedArrivalSec: number;
   scheduledDepartureSec: number;
@@ -217,6 +240,13 @@ export interface ActiveTrain {
   routeSegmentQueue: string[];
   lockedRouteId: string | null;
   dwellRemainingSec: number;
+  holdingSinceSimSec: number | null;
+  holdingReason: string | null;
+  holdingLocationLabel: string | null;
+  overtakeHoldUntilSec: number | null;
+  overtakeTargetTrainNumber: string | null;
+  upcomingStops: UpcomingStopInfo[];
+  movementHistory: TrainMovementLogEntry[];
   guardReadyReported: boolean;
   approachReported: boolean;
   hornPlayed: boolean;
@@ -345,6 +375,15 @@ export interface SimulationState {
   trains: ActiveTrain[];
   timetable: TimetableEntry[];
   proposals: RouteProposal[];
+  rejectedProposalsByTrain: Record<string, string[]>;
+  completedTrainLogs: Array<{
+    id: string;
+    trainNumber: string;
+    trainName: string;
+    category: TrainCategory;
+    status: string;
+    movementHistory: TrainMovementLogEntry[];
+  }>;
   incidents: ActiveIncident[];
   signalHistory: SignalHistoryEntry[];
   selectedTrainId: string | null;

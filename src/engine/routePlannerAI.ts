@@ -4,11 +4,12 @@ import {
   SignalAspect,
   SimulationState,
   TrafficRecommendation,
+  TrainCategory,
 } from './types';
 import { validateRouteForLocking } from './safetyEngine';
 
 interface CandidateRoute {
-  purpose: 'ARRIVAL' | 'THROUGH' | 'DEPARTURE';
+  purpose: 'ARRIVAL' | 'THROUGH' | 'DEPARTURE' | 'OVERTAKE_HOLD' | 'HOLD_OUTSIDE';
   entrySignalId: string;
   exitSignalId: string | null;
   targetPlatform: number | null;
@@ -19,6 +20,51 @@ interface CandidateRoute {
   safetyNote: string;
   aiReason: string;
   priorityScore: number;
+  isOvertakeProposal?: boolean;
+  overtakeTargetTrainNumber?: string;
+  isHoldingProposal?: boolean;
+  holdingAreaLabel?: string;
+  signatureKey: string;
+}
+
+export function getTrainPriorityRank(category: TrainCategory): number {
+  switch (category) {
+    case 'VANDE_BHARAT':
+      return 100;
+    case 'RAJDHANI':
+      return 98;
+    case 'SHATABDI':
+      return 95;
+    case 'SUPERFAST':
+      return 85;
+    case 'EXPRESS':
+      return 70;
+    case 'LOCAL_EMU':
+      return 55;
+    case 'PASSENGER':
+      return 40;
+    case 'FREIGHT':
+      return 25;
+  }
+}
+
+export function detectFasterTrainBehind(
+  state: SimulationState,
+  slowTrain: ActiveTrain
+): ActiveTrain | null {
+  if (slowTrain.priorityRank > 60) return null;
+  const faster = state.trains
+    .filter(
+      (t) =>
+        t.id !== slowTrain.id &&
+        t.direction === slowTrain.direction &&
+        t.priorityRank >= 85 &&
+        (t.status === 'APPROACHING' ||
+          t.status === 'WAITING_ROUTE' ||
+          t.status === 'WAITING_SIGNAL')
+    )
+    .sort((a, b) => b.priorityRank - a.priorityRank);
+  return faster[0] ?? null;
 }
 
 export function analyzeTrafficRecommendations(state: SimulationState): TrafficRecommendation[] {
@@ -30,22 +76,36 @@ export function analyzeTrafficRecommendations(state: SimulationState): TrafficRe
       id: 'rec-congestion',
       severity: 'WARNING',
       title: 'Platform Congestion Advisory',
-      detail: `Only ${freePlatforms.length} platform(s) free. Prioritize clearing trains marked READY FOR DEPARTURE to prevent outer-home detention.`,
+      detail: `Only ${freePlatforms.length} platform(s) free. Hold incoming trains outside station or depart ready trains first.`,
     });
   }
 
-  const waitingExpress = state.trains.find(
+  for (const slow of state.trains) {
+    const fast = detectFasterTrainBehind(state, slow);
+    if (fast) {
+      recs.push({
+        id: `rec-overtake-${slow.id}-${fast.id}`,
+        severity: 'WARNING',
+        title: `Priority Overtake: ${fast.number} ${fast.name}`,
+        detail: `Hold slower ${slow.number} ${slow.name} (${slow.maxSpeedKmh} km/h) on a Loop Line so ${fast.name} (${fast.maxSpeedKmh} km/h) can overtake safely on the Main Line.`,
+      });
+      break;
+    }
+  }
+
+  const outsideHolding = state.trains.filter(
     (t) =>
-      (t.category === 'VANDE_BHARAT' || t.category === 'RAJDHANI' || t.category === 'SHATABDI') &&
-      (t.status === 'WAITING_ROUTE' || t.status === 'WAITING_SIGNAL')
+      t.currentSegmentId.includes('HOLD') ||
+      t.currentSegmentId.includes('PRE') ||
+      ((t.status === 'WAITING_ROUTE' || t.status === 'WAITING_SIGNAL') &&
+        (t.currentSegmentId.includes('OUTER') || t.currentSegmentId.includes('APP')))
   );
-  const freightInYard = state.trains.find((t) => t.category === 'FREIGHT');
-  if (waitingExpress && freightInYard) {
+  if (outsideHolding.length > 0) {
     recs.push({
-      id: 'rec-overtake',
-      severity: 'WARNING',
-      title: `Priority Overtake: ${waitingExpress.number} ${waitingExpress.name}`,
-      detail: `Hold Freight ${freightInYard.number} on a loop line so flagship ${waitingExpress.category.replace('_', ' ')} can clear on the main line.`,
+      id: 'rec-holding-outer',
+      severity: 'INFO',
+      title: `${outsideHolding.length} Train(s) Waiting Outside Station`,
+      detail: `Holding safely outside home/holding signals. Approve entry or holding track routes when platform capacity clears.`,
     });
   }
 
@@ -55,7 +115,7 @@ export function analyzeTrafficRecommendations(state: SimulationState): TrafficRe
       id: 'rec-delay',
       severity: 'INFO',
       title: `${delayedTrains.length} Delayed Service(s) Active`,
-      detail: `Train ${delayedTrains[0].number} is running ${delayedTrains[0].delayMinutes} min late. Promptly approve route & clear signal when safe to recover schedule.`,
+      detail: `Train ${delayedTrains[0].number} is running ${delayedTrains[0].delayMinutes} min late. Prioritize clear path when safe.`,
     });
   }
 
@@ -64,7 +124,7 @@ export function analyzeTrafficRecommendations(state: SimulationState): TrafficRe
       id: 'rec-weather',
       severity: 'INFO',
       title: `${state.weather === 'FOG' ? 'Dense Fog' : 'Heavy Monsoon'} Speed Restriction`,
-      detail: 'Approach braking distances extended; keep one clear block ahead before clearing signals.',
+      detail: 'Approach braking distances extended; maintain clear block separation before clearing signals.',
     });
   }
 
@@ -73,7 +133,7 @@ export function analyzeTrafficRecommendations(state: SimulationState): TrafficRe
       id: 'rec-nominal',
       severity: 'INFO',
       title: 'Corridor Flow Balanced',
-      detail: 'No conflicting platform assignments detected. Continue standard route review and manual signal operation.',
+      detail: 'No conflicting platform assignments detected. Continue reviewing AI routes and controlling signals manually.',
     });
   }
 
@@ -90,7 +150,6 @@ function isSegmentAvailableFor(
   if (seg.obstructed) return false;
   if (seg.occupiedByTrainId && seg.occupiedByTrainId !== trainId) return false;
   if (seg.lockedByRouteId) return false;
-  // Avoid overlapping with another active PROPOSED route on the exact same throat/platform
   if (seg.proposedByRouteId) {
     const existing = state.proposals.find(
       (p) => p.id === seg.proposedByRouteId && p.status === 'PROPOSED'
@@ -115,18 +174,31 @@ function arePointsAvailable(
 export function generateRouteProposalForTrain(
   state: SimulationState,
   train: ActiveTrain,
-  excludedPlatforms: number[] = []
+  excludedPlatforms: number[] = [],
+  rejectedSignatures: string[] = []
 ): RouteProposal | null {
   const isSingleLine =
-    state.station.layoutType === 'SINGLE_LINE_CROSSING' ||
-    state.station.platforms <= 3;
+    state.station.layoutType === 'SINGLE_LINE_CROSSING' || state.station.platforms <= 3;
 
-  const candidates: CandidateRoute[] = isSingleLine
+  const combinedRejected = new Set([
+    ...rejectedSignatures,
+    ...(state.rejectedProposalsByTrain[train.id] ?? []),
+  ]);
+
+  const isInPreBlock =
+    train.currentSegmentId === 'UP_APP_PRE' ||
+    train.currentSegmentId === 'DN_APP_PRE' ||
+    train.currentSegmentId === 'BLK_W_PRE' ||
+    train.currentSegmentId === 'BLK_E_PRE';
+
+  const candidates: CandidateRoute[] = isInPreBlock
+    ? buildOuterHoldingCandidates(state, train, isSingleLine)
+    : isSingleLine
     ? buildSingleLineCandidates(state, train)
     : buildDoubleLineCandidates(state, train);
 
-  // Filter out excluded platforms (when player rejected an earlier proposal)
   const filtered = candidates.filter((c) => {
+    if (combinedRejected.has(c.signatureKey)) return false;
     if (c.targetPlatform !== null && excludedPlatforms.includes(c.targetPlatform)) {
       return false;
     }
@@ -137,6 +209,7 @@ export function generateRouteProposalForTrain(
 
   if (filtered.length === 0) return null;
 
+  // Priority scheduling influences route ordering (superfast favored for main line, slower diverted for overtake)
   filtered.sort((a, b) => b.priorityScore - a.priorityScore);
   const chosen = filtered[0];
 
@@ -156,6 +229,12 @@ export function generateRouteProposalForTrain(
     summary: chosen.summary,
     safetyNote: chosen.safetyNote,
     aiReason: chosen.aiReason,
+    isOvertakeProposal: chosen.isOvertakeProposal,
+    overtakeTargetTrainNumber: chosen.overtakeTargetTrainNumber,
+    isHoldingProposal: chosen.isHoldingProposal,
+    holdingAreaLabel: chosen.holdingAreaLabel,
+    priorityRank: train.priorityRank,
+    signatureKey: chosen.signatureKey,
     status: 'PROPOSED',
     createdAtSimSec: state.simTimeSec,
   };
@@ -166,23 +245,152 @@ export function generateRouteProposalForTrain(
   return proposal;
 }
 
+function buildOuterHoldingCandidates(
+  state: SimulationState,
+  train: ActiveTrain,
+  isSingleLine: boolean
+): CandidateRoute[] {
+  const candidates: CandidateRoute[] = [];
+  const fasterBehind = detectFasterTrainBehind(state, train);
+
+  if (train.direction === 'UP') {
+    const outerSeg = isSingleLine ? 'BLK_W_OUTER' : 'UP_APP_OUTER';
+    const holdSeg = isSingleLine ? 'BLK_W_HOLD' : 'UP_HOLD_OUTER';
+
+    // Advance to outer home if unoccupied and train isn't being held for overtake
+    candidates.push({
+      purpose: 'HOLD_OUTSIDE',
+      entrySignalId: 'S1_UP_BLK',
+      exitSignalId: 'S1_UP_HOME',
+      targetPlatform: null,
+      segmentIds: [outerSeg],
+      requiredPoints: [],
+      maxAllowedAspect: 'YELLOW',
+      summary: `Advance S1A → UP Outer Home Area`,
+      safetyNote: 'Hold outside S1 Home Signal until station platform route is approved.',
+      aiReason: 'UP Outer Home area is clear to bring train forward to the outer signal.',
+      priorityScore: fasterBehind ? 70 : 95,
+      isHoldingProposal: true,
+      holdingAreaLabel: 'UP Outer Home Area',
+      signatureKey: `HOLD_OUTSIDE:${outerSeg}`,
+    });
+
+    candidates.push({
+      purpose: 'HOLD_OUTSIDE',
+      entrySignalId: 'S1_UP_BLK',
+      exitSignalId: 'S1B_UP_HOLD',
+      targetPlatform: null,
+      segmentIds: [holdSeg],
+      requiredPoints: [],
+      maxAllowedAspect: 'YELLOW',
+      summary: `Hold Outside → UP Outer Holding Track`,
+      safetyNote: 'Designated outside holding track keeps the main UP outer approach clear.',
+      aiReason: fasterBehind
+        ? `Hold outside station on designated holding siding so priority ${fasterBehind.name} can enter first.`
+        : 'Station platforms/outer approach busy; staging train safely on designated UP Outer Holding Track.',
+      priorityScore: fasterBehind ? 115 : 85,
+      isHoldingProposal: true,
+      isOvertakeProposal: Boolean(fasterBehind),
+      overtakeTargetTrainNumber: fasterBehind?.number,
+      holdingAreaLabel: 'UP Outer Holding Track',
+      signatureKey: `HOLD_OUTSIDE:${holdSeg}`,
+    });
+  } else {
+    const outerSeg = isSingleLine ? 'BLK_E_OUTER' : 'DN_APP_OUTER';
+    const holdSeg = isSingleLine ? 'BLK_E_HOLD' : 'DN_HOLD_OUTER';
+
+    candidates.push({
+      purpose: 'HOLD_OUTSIDE',
+      entrySignalId: 'S2_DN_BLK',
+      exitSignalId: 'S2_DN_HOME',
+      targetPlatform: null,
+      segmentIds: [outerSeg],
+      requiredPoints: [],
+      maxAllowedAspect: 'YELLOW',
+      summary: `Advance S2A → DN Outer Home Area`,
+      safetyNote: 'Hold outside S2 Home Signal until station platform route is approved.',
+      aiReason: 'DN Outer Home area is clear to bring train forward to the outer signal.',
+      priorityScore: fasterBehind ? 70 : 95,
+      isHoldingProposal: true,
+      holdingAreaLabel: 'DN Outer Home Area',
+      signatureKey: `HOLD_OUTSIDE:${outerSeg}`,
+    });
+
+    candidates.push({
+      purpose: 'HOLD_OUTSIDE',
+      entrySignalId: 'S2_DN_BLK',
+      exitSignalId: 'S2B_DN_HOLD',
+      targetPlatform: null,
+      segmentIds: [holdSeg],
+      requiredPoints: [],
+      maxAllowedAspect: 'YELLOW',
+      summary: `Hold Outside → DN Outer Holding Track`,
+      safetyNote: 'Designated outside holding track keeps the main DN outer approach clear.',
+      aiReason: fasterBehind
+        ? `Hold outside station on designated holding siding so priority ${fasterBehind.name} can enter first.`
+        : 'Station platforms/outer approach busy; staging train safely on designated DN Outer Holding Track.',
+      priorityScore: fasterBehind ? 115 : 85,
+      isHoldingProposal: true,
+      isOvertakeProposal: Boolean(fasterBehind),
+      overtakeTargetTrainNumber: fasterBehind?.number,
+      holdingAreaLabel: 'DN Outer Holding Track',
+      signatureKey: `HOLD_OUTSIDE:${holdSeg}`,
+    });
+  }
+
+  return candidates;
+}
+
+function getEntrySignalForOuterTrain(train: ActiveTrain): string {
+  if (train.direction === 'UP') {
+    if (train.currentSegmentId === 'UP_HOLD_OUTER' || train.currentSegmentId === 'BLK_W_HOLD') {
+      return 'S1B_UP_HOLD';
+    }
+    return 'S1_UP_HOME';
+  }
+  if (train.currentSegmentId === 'DN_HOLD_OUTER' || train.currentSegmentId === 'BLK_E_HOLD') {
+    return 'S2B_DN_HOLD';
+  }
+  return 'S2_DN_HOME';
+}
+
 function buildSingleLineCandidates(
   state: SimulationState,
   train: ActiveTrain
 ): CandidateRoute[] {
   const candidates: CandidateRoute[] = [];
-  const isExpressPriority =
-    train.category === 'VANDE_BHARAT' ||
-    train.category === 'RAJDHANI' ||
-    train.category === 'SHATABDI' ||
-    train.category === 'SUPERFAST';
+  const isExpressPriority = train.priorityRank >= 85;
+  const fasterBehind = detectFasterTrainBehind(state, train);
+  const entrySig = getEntrySignalForOuterTrain(train);
+  const sigCode = entrySig.split('_')[0];
 
   if (train.status === 'APPROACHING' || train.status === 'WAITING_ROUTE') {
     if (train.direction === 'UP') {
-      // PF2 Main
+      if (!train.requiresStop) {
+        candidates.push({
+          purpose: 'THROUGH',
+          entrySignalId: entrySig,
+          exitSignalId: 'S4_UP_PF2',
+          targetPlatform: 2,
+          segmentIds: ['THROAT_W_MAIN', 'PF2_SEG', 'THROAT_E_MAIN', 'BLK_E_OUTER'],
+          requiredPoints: [
+            { pointId: 'PT-101', position: 'NORMAL' },
+            { pointId: 'PT-102', position: 'NORMAL' },
+            { pointId: 'PT-103', position: 'NORMAL' },
+            { pointId: 'PT-104', position: 'NORMAL' },
+          ],
+          maxAllowedAspect: 'GREEN',
+          summary: `${sigCode} → Non-Stop Through Pass (PF-2 Main)`,
+          safetyNote: 'Straight single-line main pass. Clear S4 Starter first, then Home GREEN.',
+          aiReason: `No scheduled stop at ${state.station.code} — routing straight through Main Line.`,
+          priorityScore: isExpressPriority ? 125 : 88,
+          signatureKey: 'THROUGH:PF2',
+        });
+      }
+
       candidates.push({
-        purpose: train.requiresStop ? 'ARRIVAL' : 'THROUGH',
-        entrySignalId: 'S1_UP_HOME',
+        purpose: 'ARRIVAL',
+        entrySignalId: entrySig,
         exitSignalId: 'S4_UP_PF2',
         targetPlatform: 2,
         segmentIds: ['THROAT_W_MAIN', 'PF2_SEG'],
@@ -191,18 +399,18 @@ function buildSingleLineCandidates(
           { pointId: 'PT-102', position: 'NORMAL' },
         ],
         maxAllowedAspect: 'YELLOW',
-        summary: 'UP Home (S1) → Platform 2 (Main Line)',
+        summary: `${sigCode} → Platform 2 (Main Line)`,
         safetyNote: 'Points PT-101 & PT-102 set NORMAL. Platform stop requires YELLOW (Caution).',
         aiReason: isExpressPriority
-          ? 'Main line Platform 2 gives highest priority alignment for express service.'
-          : 'Platform 2 main track is currently unobstructed and ready for reception.',
-        priorityScore: isExpressPriority ? 100 : 75,
+          ? 'Main line Platform 2 gives priority alignment for fast express service.'
+          : 'Platform 2 main track is unobstructed and ready for reception.',
+        priorityScore: fasterBehind ? 55 : isExpressPriority ? 110 : 75,
+        signatureKey: 'ARRIVAL:PF2',
       });
 
-      // PF1 Loop
       candidates.push({
-        purpose: 'ARRIVAL',
-        entrySignalId: 'S1_UP_HOME',
+        purpose: fasterBehind ? 'OVERTAKE_HOLD' : 'ARRIVAL',
+        entrySignalId: entrySig,
         exitSignalId: 'S3_UP_PF1',
         targetPlatform: 1,
         segmentIds: ['THROAT_W_MAIN', 'LEAD_W_PF1', 'PF1_SEG'],
@@ -211,19 +419,22 @@ function buildSingleLineCandidates(
           { pointId: 'PT-102', position: 'NORMAL' },
         ],
         maxAllowedAspect: 'YELLOW',
-        summary: 'UP Home (S1) → Platform 1 (Loop Line)',
+        summary: fasterBehind
+          ? `Overtake Loop PF-1 ← Hold for ${fasterBehind.number} ${fasterBehind.name}`
+          : `${sigCode} → Platform 1 (Loop Line)`,
         safetyNote: 'Diverging turnout PT-101 REVERSE (30 km/h limit). Use YELLOW (Caution).',
-        aiReason:
-          train.category === 'FREIGHT'
-            ? 'Loop Platform 1 keeps Main Line PF-2 clear for higher-priority express crossings.'
-            : 'Loop Platform 1 provides safe crossing reception on single-line section.',
-        priorityScore: train.category === 'FREIGHT' ? 110 : 85,
+        aiReason: fasterBehind
+          ? `Faster ${fasterBehind.name} (${fasterBehind.number}) approaching behind. Side-tracking onto PF-1 Loop allows safe overtaking on PF-2 Main.`
+          : 'Loop Platform 1 provides safe single-line crossing reception.',
+        priorityScore: fasterBehind ? 140 : train.category === 'FREIGHT' ? 105 : 85,
+        isOvertakeProposal: Boolean(fasterBehind),
+        overtakeTargetTrainNumber: fasterBehind?.number,
+        signatureKey: fasterBehind ? 'OVERTAKE_HOLD:PF1' : 'ARRIVAL:PF1',
       });
 
-      // PF3 Loop
       candidates.push({
-        purpose: 'ARRIVAL',
-        entrySignalId: 'S1_UP_HOME',
+        purpose: fasterBehind ? 'OVERTAKE_HOLD' : 'ARRIVAL',
+        entrySignalId: entrySig,
         exitSignalId: 'S5_UP_PF3',
         targetPlatform: 3,
         segmentIds: ['THROAT_W_MAIN', 'LEAD_W_PF3', 'PF3_SEG'],
@@ -232,16 +443,44 @@ function buildSingleLineCandidates(
           { pointId: 'PT-102', position: 'REVERSE' },
         ],
         maxAllowedAspect: 'YELLOW',
-        summary: 'UP Home (S1) → Platform 3 (Loop Line)',
+        summary: fasterBehind
+          ? `Overtake Loop PF-3 ← Hold for ${fasterBehind.number} ${fasterBehind.name}`
+          : `${sigCode} → Platform 3 (Loop Line)`,
         safetyNote: 'Diverging turnout PT-102 REVERSE (30 km/h limit). Use YELLOW (Caution).',
-        aiReason: 'Alternate Loop Platform 3 selected to avoid yard conflict.',
-        priorityScore: 70,
+        aiReason: fasterBehind
+          ? `Side-tracking onto PF-3 Loop clears Main Line PF-2 for ${fasterBehind.name}.`
+          : 'Alternate Loop Platform 3 selected to avoid yard conflict.',
+        priorityScore: fasterBehind ? 132 : 70,
+        isOvertakeProposal: Boolean(fasterBehind),
+        overtakeTargetTrainNumber: fasterBehind?.number,
+        signatureKey: fasterBehind ? 'OVERTAKE_HOLD:PF3' : 'ARRIVAL:PF3',
       });
     } else {
-      // DOWN approach from East
+      if (!train.requiresStop) {
+        candidates.push({
+          purpose: 'THROUGH',
+          entrySignalId: entrySig,
+          exitSignalId: 'S7_DN_PF2',
+          targetPlatform: 2,
+          segmentIds: ['THROAT_E_MAIN', 'PF2_SEG', 'THROAT_W_MAIN', 'BLK_W_OUTER'],
+          requiredPoints: [
+            { pointId: 'PT-103', position: 'NORMAL' },
+            { pointId: 'PT-104', position: 'NORMAL' },
+            { pointId: 'PT-101', position: 'NORMAL' },
+            { pointId: 'PT-102', position: 'NORMAL' },
+          ],
+          maxAllowedAspect: 'GREEN',
+          summary: `${sigCode} → Non-Stop Through Pass (PF-2 Main)`,
+          safetyNote: 'Straight single-line main pass. Clear S7 Starter first, then Home GREEN.',
+          aiReason: `No scheduled stop at ${state.station.code} — routing straight through Main Line.`,
+          priorityScore: isExpressPriority ? 125 : 88,
+          signatureKey: 'THROUGH:PF2',
+        });
+      }
+
       candidates.push({
-        purpose: train.requiresStop ? 'ARRIVAL' : 'THROUGH',
-        entrySignalId: 'S2_DN_HOME',
+        purpose: 'ARRIVAL',
+        entrySignalId: entrySig,
         exitSignalId: 'S7_DN_PF2',
         targetPlatform: 2,
         segmentIds: ['THROAT_E_MAIN', 'PF2_SEG'],
@@ -250,15 +489,16 @@ function buildSingleLineCandidates(
           { pointId: 'PT-104', position: 'NORMAL' },
         ],
         maxAllowedAspect: 'YELLOW',
-        summary: 'DN Home (S2) → Platform 2 (Main Line)',
+        summary: `${sigCode} → Platform 2 (Main Line)`,
         safetyNote: 'Points PT-103 & PT-104 NORMAL. Receive on YELLOW (Caution).',
         aiReason: 'Direct main-line reception from East single-line block.',
-        priorityScore: isExpressPriority ? 100 : 75,
+        priorityScore: fasterBehind ? 55 : isExpressPriority ? 110 : 75,
+        signatureKey: 'ARRIVAL:PF2',
       });
 
       candidates.push({
-        purpose: 'ARRIVAL',
-        entrySignalId: 'S2_DN_HOME',
+        purpose: fasterBehind ? 'OVERTAKE_HOLD' : 'ARRIVAL',
+        entrySignalId: entrySig,
         exitSignalId: 'S8_DN_PF3',
         targetPlatform: 3,
         segmentIds: ['THROAT_E_MAIN', 'LEAD_E_PF3', 'PF3_SEG'],
@@ -267,15 +507,22 @@ function buildSingleLineCandidates(
           { pointId: 'PT-104', position: 'REVERSE' },
         ],
         maxAllowedAspect: 'YELLOW',
-        summary: 'DN Home (S2) → Platform 3 (Loop Line)',
+        summary: fasterBehind
+          ? `Overtake Loop PF-3 ← Hold for ${fasterBehind.number} ${fasterBehind.name}`
+          : `${sigCode} → Platform 3 (Loop Line)`,
         safetyNote: 'Diverging turnout PT-104 REVERSE (30 km/h). Use YELLOW (Caution).',
-        aiReason: 'Loop Platform 3 ideal for single-line crossing with UP trains.',
-        priorityScore: 90,
+        aiReason: fasterBehind
+          ? `Routing onto PF-3 Loop allows faster ${fasterBehind.name} to overtake safely on PF-2.`
+          : 'Loop Platform 3 ideal for single-line crossing with UP trains.',
+        priorityScore: fasterBehind ? 140 : 90,
+        isOvertakeProposal: Boolean(fasterBehind),
+        overtakeTargetTrainNumber: fasterBehind?.number,
+        signatureKey: fasterBehind ? 'OVERTAKE_HOLD:PF3' : 'ARRIVAL:PF3',
       });
 
       candidates.push({
-        purpose: 'ARRIVAL',
-        entrySignalId: 'S2_DN_HOME',
+        purpose: fasterBehind ? 'OVERTAKE_HOLD' : 'ARRIVAL',
+        entrySignalId: entrySig,
         exitSignalId: 'S6_DN_PF1',
         targetPlatform: 1,
         segmentIds: ['THROAT_E_MAIN', 'LEAD_E_PF1', 'PF1_SEG'],
@@ -284,10 +531,17 @@ function buildSingleLineCandidates(
           { pointId: 'PT-104', position: 'NORMAL' },
         ],
         maxAllowedAspect: 'YELLOW',
-        summary: 'DN Home (S2) → Platform 1 (Loop Line)',
+        summary: fasterBehind
+          ? `Overtake Loop PF-1 ← Hold for ${fasterBehind.number} ${fasterBehind.name}`
+          : `${sigCode} → Platform 1 (Loop Line)`,
         safetyNote: 'Diverging turnout PT-103 REVERSE (30 km/h). Use YELLOW (Caution).',
-        aiReason: 'Alternate Loop Platform 1 clear for DOWN crossing reception.',
-        priorityScore: 68,
+        aiReason: fasterBehind
+          ? `Loop PF-1 selected to hold slower train while ${fasterBehind.name} passes.`
+          : 'Alternate Loop Platform 1 clear for DOWN crossing reception.',
+        priorityScore: fasterBehind ? 132 : 68,
+        isOvertakeProposal: Boolean(fasterBehind),
+        overtakeTargetTrainNumber: fasterBehind?.number,
+        signatureKey: fasterBehind ? 'OVERTAKE_HOLD:PF1' : 'ARRIVAL:PF1',
       });
     }
   } else if (train.status === 'READY_FOR_DEPARTURE') {
@@ -307,8 +561,9 @@ function buildSingleLineCandidates(
           maxAllowedAspect: 'YELLOW',
           summary: 'Platform 1 Starter (S3) → East Single-Line Departure',
           safetyNote: 'Diverging exit via PT-103 REVERSE. Clear Starter at YELLOW (Caution).',
-          aiReason: 'East single-line block is completely clear for UP departure.',
+          aiReason: 'East single-line block is clear for UP departure.',
           priorityScore: 100,
+          signatureKey: 'DEPARTURE:PF1',
         });
       } else if (pf === 3) {
         candidates.push({
@@ -326,6 +581,7 @@ function buildSingleLineCandidates(
           safetyNote: 'Diverging exit via PT-104 REVERSE. Clear Starter at YELLOW (Caution).',
           aiReason: 'East single-line block is clear for departure from Platform 3.',
           priorityScore: 100,
+          signatureKey: 'DEPARTURE:PF3',
         });
       } else {
         candidates.push({
@@ -343,6 +599,7 @@ function buildSingleLineCandidates(
           safetyNote: 'Straight main-line exit; GREEN (Proceed) permitted once locked.',
           aiReason: 'Direct straight departure path verified clear on East block.',
           priorityScore: 100,
+          signatureKey: 'DEPARTURE:PF2',
         });
       }
     } else {
@@ -362,6 +619,7 @@ function buildSingleLineCandidates(
           safetyNote: 'Diverging turnout exit; clear Starter at YELLOW (Caution).',
           aiReason: 'West single-line block is clear for DOWN departure.',
           priorityScore: 100,
+          signatureKey: 'DEPARTURE:PF1',
         });
       } else if (pf === 3) {
         candidates.push({
@@ -379,6 +637,7 @@ function buildSingleLineCandidates(
           safetyNote: 'Diverging turnout exit; clear Starter at YELLOW (Caution).',
           aiReason: 'West single-line block is clear for departure from Platform 3.',
           priorityScore: 100,
+          signatureKey: 'DEPARTURE:PF3',
         });
       } else {
         candidates.push({
@@ -393,9 +652,10 @@ function buildSingleLineCandidates(
           ],
           maxAllowedAspect: 'GREEN',
           summary: 'Platform 2 Starter (S7) → West Main Line Departure',
-          safetyNote: 'Straight main-line exit; GREEN (Proceed) permitted once locked.',
+          safetyNote: 'Straight main-line exit; GREEN (Proceed) allowed once locked.',
           aiReason: 'Direct straight departure path verified clear on West block.',
           priorityScore: 100,
+          signatureKey: 'DEPARTURE:PF2',
         });
       }
     }
@@ -412,23 +672,18 @@ function buildDoubleLineCandidates(
   const hasPF5 = state.platforms.some((p) => p.number === 5);
   const hasPF6 = state.platforms.some((p) => p.number === 6);
 
-  const isFastExpress =
-    train.category === 'VANDE_BHARAT' ||
-    train.category === 'RAJDHANI' ||
-    train.category === 'SHATABDI' ||
-    train.category === 'SUPERFAST';
-  const isFreightOrLocal =
-    train.category === 'FREIGHT' ||
-    train.category === 'LOCAL_EMU' ||
-    train.category === 'PASSENGER';
+  const isFastExpress = train.priorityRank >= 85;
+  const isSlowOrLocal = train.priorityRank <= 55;
+  const fasterBehind = detectFasterTrainBehind(state, train);
+  const entrySig = getEntrySignalForOuterTrain(train);
+  const sigCode = entrySig.split('_')[0];
 
   if (train.status === 'APPROACHING' || train.status === 'WAITING_ROUTE') {
     if (train.direction === 'UP') {
-      // Non-stop Express/Freight direct through run on UP Main
-      if (!train.requiresStop) {
+      if (!train.requiresStop && !fasterBehind) {
         candidates.push({
           purpose: 'THROUGH',
-          entrySignalId: 'S1_UP_HOME',
+          entrySignalId: entrySig,
           exitSignalId: 'S4_UP_PF2',
           targetPlatform: 2,
           segmentIds: ['UP_THROAT_W', 'PF2_SEG', 'UP_THROAT_E', 'UP_DEP_OUTER'],
@@ -443,17 +698,17 @@ function buildDoubleLineCandidates(
               : []),
           ],
           maxAllowedAspect: 'GREEN',
-          summary: 'UP Home (S1) → Through Main Line (PF-2) → UP Departure',
-          safetyNote: 'Straight main-line through route. Clear S4 Starter first, then S1 GREEN.',
+          summary: `${sigCode} → Through Main Line (PF-2) → UP Departure`,
+          safetyNote: 'Straight main-line through route. Clear S4 Starter first, then Home GREEN.',
           aiReason: `Non-stop ${train.name} routed straight through UP Main Line for zero-delay clearance.`,
-          priorityScore: isFastExpress ? 120 : 80,
+          priorityScore: isFastExpress ? 130 : 88,
+          signatureKey: 'THROUGH:PF2',
         });
       }
 
-      // Stopping / Holding on UP Main PF-2
       candidates.push({
         purpose: 'ARRIVAL',
-        entrySignalId: 'S1_UP_HOME',
+        entrySignalId: entrySig,
         exitSignalId: 'S4_UP_PF2',
         targetPlatform: 2,
         segmentIds: ['UP_THROAT_W', 'PF2_SEG'],
@@ -462,18 +717,18 @@ function buildDoubleLineCandidates(
           ...(hasPF5 ? [{ pointId: 'PT-105', position: 'NORMAL' as const }] : []),
         ],
         maxAllowedAspect: 'YELLOW',
-        summary: 'UP Home (S1) → Platform 2 (UP Main)',
-        safetyNote: 'Stopping at PF-2 with Starter S4 at RED. Clear S1 to YELLOW (Caution).',
+        summary: `${sigCode} → Platform 2 (UP Main)`,
+        safetyNote: 'Stopping at PF-2 with Starter S4 at RED. Clear signal to YELLOW (Caution).',
         aiReason: isFastExpress
-          ? 'Platform 2 UP Main assigned for flagship express halt with fast straight departure.'
+          ? 'Platform 2 UP Main assigned for priority express with fast straight departure.'
           : 'Platform 2 UP Main is clear for reception.',
-        priorityScore: isFastExpress ? 105 : isFreightOrLocal ? 65 : 90,
+        priorityScore: fasterBehind ? 45 : isFastExpress ? 115 : isSlowOrLocal ? 65 : 90,
+        signatureKey: 'ARRIVAL:PF2',
       });
 
-      // UP Loop PF-1
       candidates.push({
-        purpose: 'ARRIVAL',
-        entrySignalId: 'S1_UP_HOME',
+        purpose: fasterBehind ? 'OVERTAKE_HOLD' : 'ARRIVAL',
+        entrySignalId: entrySig,
         exitSignalId: 'S3_UP_PF1',
         targetPlatform: 1,
         segmentIds: ['UP_THROAT_W', 'UP_LEAD_W_PF1', 'PF1_SEG'],
@@ -482,19 +737,25 @@ function buildDoubleLineCandidates(
           ...(hasPF5 ? [{ pointId: 'PT-105', position: 'NORMAL' as const }] : []),
         ],
         maxAllowedAspect: 'YELLOW',
-        summary: 'UP Home (S1) → Platform 1 (UP Loop)',
-        safetyNote: 'Diverging turnout PT-101 REVERSE (35 km/h max). Clear S1 to YELLOW (Caution).',
-        aiReason: isFreightOrLocal
-          ? 'Routing onto UP Loop PF-1 keeps the 110 km/h UP Main Line unobstructed for faster expresses.'
-          : 'Platform 1 UP Loop is unoccupied and safely isolated from main-line traffic.',
-        priorityScore: isFreightOrLocal ? 100 : 82,
+        summary: fasterBehind
+          ? `Overtake Loop PF-1 ← Hold for ${fasterBehind.number} ${fasterBehind.name}`
+          : `${sigCode} → Platform 1 (UP Loop)`,
+        safetyNote: 'Diverging turnout PT-101 REVERSE (35 km/h max). Clear signal to YELLOW (Caution).',
+        aiReason: fasterBehind
+          ? `Faster ${fasterBehind.name} (${fasterBehind.number}) approaching behind. Routing onto UP Loop PF-1 permits safe main-line overtake.`
+          : isSlowOrLocal
+          ? 'Routing onto UP Loop PF-1 keeps the 110 km/h UP Main Line open for faster expresses.'
+          : 'Platform 1 UP Loop is unoccupied and safely isolated.',
+        priorityScore: fasterBehind ? 145 : isSlowOrLocal ? 105 : 82,
+        isOvertakeProposal: Boolean(fasterBehind),
+        overtakeTargetTrainNumber: fasterBehind?.number,
+        signatureKey: fasterBehind ? 'OVERTAKE_HOLD:PF1' : 'ARRIVAL:PF1',
       });
 
-      // UP Extra Loop PF-5 if available
       if (hasPF5) {
         candidates.push({
-          purpose: 'ARRIVAL',
-          entrySignalId: 'S1_UP_HOME',
+          purpose: fasterBehind ? 'OVERTAKE_HOLD' : 'ARRIVAL',
+          entrySignalId: entrySig,
           exitSignalId: 'S5_UP_PF5',
           targetPlatform: 5,
           segmentIds: ['UP_THROAT_W', 'UP_LEAD_W_PF5', 'PF5_SEG'],
@@ -503,18 +764,24 @@ function buildDoubleLineCandidates(
             { pointId: 'PT-105', position: 'REVERSE' },
           ],
           maxAllowedAspect: 'YELLOW',
-          summary: 'UP Home (S1) → Platform 5 (UP Loop 2)',
+          summary: fasterBehind
+            ? `Overtake Loop PF-5 ← Hold for ${fasterBehind.number} ${fasterBehind.name}`
+            : `${sigCode} → Platform 5 (UP Loop 2)`,
           safetyNote: 'Diverging turnout PT-105 REVERSE (30 km/h max). Use YELLOW (Caution).',
-          aiReason: 'Platform 5 secondary UP loop available for overflow or freight stabling.',
-          priorityScore: train.category === 'FREIGHT' ? 98 : 65,
+          aiReason: fasterBehind
+            ? `Secondary UP Loop PF-5 frees Main Line PF-2 for ${fasterBehind.name} overtake.`
+            : 'Platform 5 secondary UP loop available for overflow or freight stabling.',
+          priorityScore: fasterBehind ? 138 : train.category === 'FREIGHT' ? 98 : 65,
+          isOvertakeProposal: Boolean(fasterBehind),
+          overtakeTargetTrainNumber: fasterBehind?.number,
+          signatureKey: fasterBehind ? 'OVERTAKE_HOLD:PF5' : 'ARRIVAL:PF5',
         });
       }
     } else {
-      // DOWN Corridor (East -> West)
-      if (!train.requiresStop) {
+      if (!train.requiresStop && !fasterBehind) {
         candidates.push({
           purpose: 'THROUGH',
-          entrySignalId: 'S2_DN_HOME',
+          entrySignalId: entrySig,
           exitSignalId: 'S6_DN_PF3',
           targetPlatform: 3,
           segmentIds: ['DN_THROAT_E', 'PF3_SEG', 'DN_THROAT_W', 'DN_DEP_OUTER'],
@@ -529,16 +796,17 @@ function buildDoubleLineCandidates(
               : []),
           ],
           maxAllowedAspect: 'GREEN',
-          summary: 'DN Home (S2) → Through Main Line (PF-3) → DN Departure',
-          safetyNote: 'Straight main-line through route. Clear S6 Starter first, then S2 GREEN.',
+          summary: `${sigCode} → Through Main Line (PF-3) → DN Departure`,
+          safetyNote: 'Straight main-line through route. Clear S6 Starter first, then Home GREEN.',
           aiReason: `Non-stop ${train.name} routed straight through DOWN Main Line for uninterrupted run.`,
-          priorityScore: isFastExpress ? 120 : 80,
+          priorityScore: isFastExpress ? 130 : 88,
+          signatureKey: 'THROUGH:PF3',
         });
       }
 
       candidates.push({
         purpose: 'ARRIVAL',
-        entrySignalId: 'S2_DN_HOME',
+        entrySignalId: entrySig,
         exitSignalId: 'S6_DN_PF3',
         targetPlatform: 3,
         segmentIds: ['DN_THROAT_E', 'PF3_SEG'],
@@ -547,17 +815,18 @@ function buildDoubleLineCandidates(
           ...(hasPF6 ? [{ pointId: 'PT-205', position: 'NORMAL' as const }] : []),
         ],
         maxAllowedAspect: 'YELLOW',
-        summary: 'DN Home (S2) → Platform 3 (DOWN Main)',
-        safetyNote: 'Stopping at PF-3 with Starter S6 at RED. Clear S2 to YELLOW (Caution).',
+        summary: `${sigCode} → Platform 3 (DOWN Main)`,
+        safetyNote: 'Stopping at PF-3 with Starter S6 at RED. Clear signal to YELLOW (Caution).',
         aiReason: isFastExpress
           ? 'Platform 3 DOWN Main provides priority reception for express halt.'
           : 'Platform 3 DOWN Main is clear and ready for reception.',
-        priorityScore: isFastExpress ? 105 : isFreightOrLocal ? 65 : 90,
+        priorityScore: fasterBehind ? 45 : isFastExpress ? 115 : isSlowOrLocal ? 65 : 90,
+        signatureKey: 'ARRIVAL:PF3',
       });
 
       candidates.push({
-        purpose: 'ARRIVAL',
-        entrySignalId: 'S2_DN_HOME',
+        purpose: fasterBehind ? 'OVERTAKE_HOLD' : 'ARRIVAL',
+        entrySignalId: entrySig,
         exitSignalId: 'S7_DN_PF4',
         targetPlatform: 4,
         segmentIds: ['DN_THROAT_E', 'DN_LEAD_E_PF4', 'PF4_SEG'],
@@ -566,18 +835,25 @@ function buildDoubleLineCandidates(
           ...(hasPF6 ? [{ pointId: 'PT-205', position: 'NORMAL' as const }] : []),
         ],
         maxAllowedAspect: 'YELLOW',
-        summary: 'DN Home (S2) → Platform 4 (DOWN Loop)',
-        safetyNote: 'Diverging turnout PT-201 REVERSE (35 km/h max). Clear S2 to YELLOW (Caution).',
-        aiReason: isFreightOrLocal
+        summary: fasterBehind
+          ? `Overtake Loop PF-4 ← Hold for ${fasterBehind.number} ${fasterBehind.name}`
+          : `${sigCode} → Platform 4 (DOWN Loop)`,
+        safetyNote: 'Diverging turnout PT-201 REVERSE (35 km/h max). Clear signal to YELLOW (Caution).',
+        aiReason: fasterBehind
+          ? `Faster ${fasterBehind.name} (${fasterBehind.number}) approaching behind. Routing onto DOWN Loop PF-4 allows safe overtake on PF-3.`
+          : isSlowOrLocal
           ? 'Routing onto DOWN Loop PF-4 keeps DOWN Main PF-3 open for faster express traffic.'
           : 'Platform 4 DOWN Loop is clear and conflict-free.',
-        priorityScore: isFreightOrLocal ? 100 : 82,
+        priorityScore: fasterBehind ? 145 : isSlowOrLocal ? 105 : 82,
+        isOvertakeProposal: Boolean(fasterBehind),
+        overtakeTargetTrainNumber: fasterBehind?.number,
+        signatureKey: fasterBehind ? 'OVERTAKE_HOLD:PF4' : 'ARRIVAL:PF4',
       });
 
       if (hasPF6) {
         candidates.push({
-          purpose: 'ARRIVAL',
-          entrySignalId: 'S2_DN_HOME',
+          purpose: fasterBehind ? 'OVERTAKE_HOLD' : 'ARRIVAL',
+          entrySignalId: entrySig,
           exitSignalId: 'S8_DN_PF6',
           targetPlatform: 6,
           segmentIds: ['DN_THROAT_E', 'DN_LEAD_E_PF6', 'PF6_SEG'],
@@ -586,10 +862,17 @@ function buildDoubleLineCandidates(
             { pointId: 'PT-205', position: 'REVERSE' },
           ],
           maxAllowedAspect: 'YELLOW',
-          summary: 'DN Home (S2) → Platform 6 (DOWN Loop 2)',
+          summary: fasterBehind
+            ? `Overtake Loop PF-6 ← Hold for ${fasterBehind.number} ${fasterBehind.name}`
+            : `${sigCode} → Platform 6 (DOWN Loop 2)`,
           safetyNote: 'Diverging turnout PT-205 REVERSE (30 km/h max). Use YELLOW (Caution).',
-          aiReason: 'Platform 6 secondary DOWN loop selected to avoid congestion.',
-          priorityScore: train.category === 'FREIGHT' ? 98 : 65,
+          aiReason: fasterBehind
+            ? `Secondary DOWN Loop PF-6 frees Main Line PF-3 for ${fasterBehind.name} overtake.`
+            : 'Platform 6 secondary DOWN loop selected to avoid congestion.',
+          priorityScore: fasterBehind ? 138 : train.category === 'FREIGHT' ? 98 : 65,
+          isOvertakeProposal: Boolean(fasterBehind),
+          overtakeTargetTrainNumber: fasterBehind?.number,
+          signatureKey: fasterBehind ? 'OVERTAKE_HOLD:PF6' : 'ARRIVAL:PF6',
         });
       }
     }
@@ -612,6 +895,7 @@ function buildDoubleLineCandidates(
           safetyNote: 'Diverging turnout PT-102 REVERSE (35 km/h). Clear S3 to YELLOW (Caution).',
           aiReason: 'UP Departure block is clear; train ready to merge onto UP Main.',
           priorityScore: 100,
+          signatureKey: 'DEPARTURE:PF1',
         });
       } else if (pf === 5 && hasPF5) {
         candidates.push({
@@ -629,6 +913,7 @@ function buildDoubleLineCandidates(
           safetyNote: 'Diverging turnout PT-106 REVERSE (30 km/h). Clear S5 to YELLOW (Caution).',
           aiReason: 'UP Departure block verified clear for Platform 5 exit.',
           priorityScore: 100,
+          signatureKey: 'DEPARTURE:PF5',
         });
       } else {
         candidates.push({
@@ -646,6 +931,7 @@ function buildDoubleLineCandidates(
           safetyNote: 'Straight main-line exit; GREEN (Proceed) allowed once locked.',
           aiReason: 'Straight UP Main departure block clear to next section.',
           priorityScore: 100,
+          signatureKey: 'DEPARTURE:PF2',
         });
       }
     } else {
@@ -665,6 +951,7 @@ function buildDoubleLineCandidates(
           safetyNote: 'Diverging turnout PT-202 REVERSE (35 km/h). Clear S7 to YELLOW (Caution).',
           aiReason: 'DOWN Departure block clear; safe to merge from PF-4.',
           priorityScore: 100,
+          signatureKey: 'DEPARTURE:PF4',
         });
       } else if (pf === 6 && hasPF6) {
         candidates.push({
@@ -682,6 +969,7 @@ function buildDoubleLineCandidates(
           safetyNote: 'Diverging turnout PT-206 REVERSE (30 km/h). Clear S8 to YELLOW (Caution).',
           aiReason: 'DOWN Departure block verified clear for Platform 6 exit.',
           priorityScore: 100,
+          signatureKey: 'DEPARTURE:PF6',
         });
       } else {
         candidates.push({
@@ -699,6 +987,7 @@ function buildDoubleLineCandidates(
           safetyNote: 'Straight main-line exit; GREEN (Proceed) allowed once locked.',
           aiReason: 'Straight DOWN Main departure block clear to next section.',
           priorityScore: 100,
+          signatureKey: 'DEPARTURE:PF3',
         });
       }
     }

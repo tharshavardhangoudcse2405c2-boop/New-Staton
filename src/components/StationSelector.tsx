@@ -25,6 +25,7 @@ import {
   DifficultyLevel,
   SaveSlot,
   ScenarioDefinition,
+  StationCategory,
   StationDefinition,
   TimeOfDay,
   WeatherCondition,
@@ -92,6 +93,7 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
 }) => {
   const [selectedState, setSelectedState] = useState<string>('ALL');
   const [selectedZone, setSelectedZone] = useState<string>('ALL');
+  const [selectedCategory, setSelectedCategory] = useState<'ALL' | StationCategory>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedStation, setSelectedStation] = useState<StationDefinition>(
     INDIAN_STATIONS.find((s) => s.code === 'BPL') ?? INDIAN_STATIONS[0]
@@ -116,16 +118,19 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
     return INDIAN_STATIONS.filter((st) => {
       const matchesState = selectedState === 'ALL' || st.stateCode === selectedState;
       const matchesZone = selectedZone === 'ALL' || st.zoneCode === selectedZone;
+      const matchesCategory =
+        selectedCategory === 'ALL' || st.stationCategory === selectedCategory;
       const matchesQuery =
         !q ||
         st.name.toLowerCase().includes(q) ||
         st.code.toLowerCase().includes(q) ||
         st.state.toLowerCase().includes(q) ||
         st.zone.toLowerCase().includes(q) ||
+        st.division.toLowerCase().includes(q) ||
         st.hindiName.includes(q);
-      return matchesState && matchesZone && matchesQuery;
+      return matchesState && matchesZone && matchesCategory && matchesQuery;
     });
-  }, [selectedState, selectedZone, searchQuery]);
+  }, [selectedState, selectedZone, selectedCategory, searchQuery]);
 
   const handleStateChange = (stateCode: string) => {
     setSelectedState(stateCode);
@@ -442,7 +447,7 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                 />
               </div>
 
-              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+              <div className="grid grid-cols-1 sm:grid-cols-3 gap-2">
                 <div>
                   <label
                     htmlFor="state-filter"
@@ -454,7 +459,7 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                     id="state-filter"
                     value={selectedState}
                     onChange={(e) => handleStateChange(e.target.value)}
-                    className="w-full px-2.5 py-2 rounded-lg bg-[#0B111A] border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-500"
+                    className="w-full px-2 py-2 rounded-lg bg-[#0B111A] border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-500"
                   >
                     <option value="ALL">All States ({INDIAN_STATIONS.length})</option>
                     {INDIAN_STATES.map((st) => (
@@ -476,9 +481,9 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                     id="zone-filter"
                     value={selectedZone}
                     onChange={(e) => handleZoneChange(e.target.value)}
-                    className="w-full px-2.5 py-2 rounded-lg bg-[#0B111A] border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-500"
+                    className="w-full px-2 py-2 rounded-lg bg-[#0B111A] border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-500"
                   >
-                    <option value="ALL">All 16 Zones</option>
+                    <option value="ALL">All {RAILWAY_ZONES.length} Zones</option>
                     {RAILWAY_ZONES.map((z) => (
                       <option key={z.code} value={z.code}>
                         {z.name}
@@ -486,12 +491,37 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                     ))}
                   </select>
                 </div>
+
+                <div>
+                  <label
+                    htmlFor="category-filter"
+                    className="block text-[11px] font-medium text-slate-400 mb-1"
+                  >
+                    Station Class
+                  </label>
+                  <select
+                    id="category-filter"
+                    value={selectedCategory}
+                    onChange={(e) =>
+                      setSelectedCategory(e.target.value as 'ALL' | StationCategory)
+                    }
+                    className="w-full px-2 py-2 rounded-lg bg-[#0B111A] border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-500"
+                  >
+                    <option value="ALL">All Classes</option>
+                    <option value="MAJOR_TERMINAL">Major Terminals</option>
+                    <option value="JUNCTION">Junctions</option>
+                    <option value="INTERMEDIATE">Intermediate</option>
+                    <option value="HALT">Small / Halts</option>
+                  </select>
+                </div>
               </div>
             </div>
 
             <div className="text-xs text-slate-400 mb-2 flex items-center justify-between">
-              <span>Available Railway Stations</span>
-              <span className="tabular-nums">{filteredStations.length} shown</span>
+              <span>Complete Station Directory</span>
+              <span className="tabular-nums">
+                {filteredStations.length} of {INDIAN_STATIONS.length} shown
+              </span>
             </div>
 
             <div className="flex-1 overflow-y-auto max-h-[450px] space-y-2 pr-1">
@@ -502,6 +532,14 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
               ) : (
                 filteredStations.map((st) => {
                   const active = st.code === selectedStation.code;
+                  const catLabel =
+                    st.stationCategory === 'MAJOR_TERMINAL'
+                      ? 'Terminal'
+                      : st.stationCategory === 'JUNCTION'
+                      ? 'Junction'
+                      : st.stationCategory === 'INTERMEDIATE'
+                      ? 'Intermediate'
+                      : 'Halt';
                   return (
                     <button
                       key={st.code}
@@ -524,21 +562,15 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                         <span aria-hidden="true">·</span>
                         <span>{st.zoneCode}</span>
                         <span aria-hidden="true">·</span>
-                        <span>{st.platforms} PF</span>
+                        <span>{catLabel}</span>
                         <span aria-hidden="true">·</span>
-                        <span
-                          className={
-                            st.difficulty === 'BEGINNER'
-                              ? 'text-emerald-400'
-                              : st.difficulty === 'INTERMEDIATE'
-                              ? 'text-amber-400'
-                              : st.difficulty === 'ADVANCED'
-                              ? 'text-orange-400'
-                              : 'text-red-400'
-                          }
-                        >
-                          {st.difficulty}
-                        </span>
+                        <span>{st.platforms} PF</span>
+                        {st.infrastructureStatus === 'SIMULATED_CONFIG' && (
+                          <>
+                            <span aria-hidden="true">·</span>
+                            <span className="text-amber-300/90">Simulated Layout</span>
+                          </>
+                        )}
                       </div>
                     </button>
                   );
@@ -623,7 +655,7 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                   {selectedStation.name}
                 </h2>
                 <div className="text-xs text-slate-400 mt-0.5">
-                  {selectedStation.state} · {selectedStation.zone}
+                  {selectedStation.state} · {selectedStation.zoneCode} · {selectedStation.division}
                 </div>
               </div>
 
@@ -638,7 +670,7 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                   <span>
                     {selectedStation.infrastructureStatus === 'VERIFIED_PROFILE'
                       ? 'Verified Operational Profile'
-                      : 'Simulated Station Configuration'}
+                      : 'Simulated Track Layout'}
                   </span>
                 </div>
                 <p className="text-[11px] text-slate-400 leading-relaxed">

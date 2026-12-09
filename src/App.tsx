@@ -5,6 +5,7 @@ import {
   changeSignalAspect,
   createInitialSimulationState,
   rejectRouteProposal,
+  requestAlternateRouteProposal,
   resolveIncident,
   stepSimulation,
 } from './engine/simulationEngine';
@@ -442,6 +443,15 @@ export default function App() {
     soundEngine.playPointLockClick();
   };
 
+  const handleRequestAlternateRoute = (trainId: string) => {
+    const cur = simStateRef.current;
+    if (!cur) return;
+    const { state: next } = requestAlternateRouteProposal(cur, trainId);
+    setSimState(next);
+    setRejectionExplanation(null);
+    soundEngine.playStationChime();
+  };
+
   const handleSaveShift = () => {
     if (!simState) return;
     setSaveSlots(saveSimulationShift(simState));
@@ -599,6 +609,7 @@ export default function App() {
               rejectionExplanation={rejectionExplanation}
               onAcceptRoute={handleAcceptRoute}
               onRejectRoute={handleRejectRoute}
+              onRequestAlternateRoute={handleRequestAlternateRoute}
               onSelectTrain={(trainId) =>
                 setSimState((s) => (s ? { ...s, selectedTrainId: trainId } : s))
               }

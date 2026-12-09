@@ -126,7 +126,8 @@ export function lockAcceptedRoute(
   });
 
   const nextSignals = state.signals.map((sig) =>
-    sig.id === proposal.entrySignalId
+    sig.id === proposal.entrySignalId ||
+    (proposal.purpose === 'THROUGH' && proposal.exitSignalId && sig.id === proposal.exitSignalId)
       ? { ...sig, lockedRouteId: proposal.id, aspect: 'RED' as const }
       : sig
   );
@@ -135,13 +136,39 @@ export function lockAcceptedRoute(
     p.id === proposal.id ? { ...p, status: 'ACCEPTED' as const } : p
   );
 
+  const timeStr = formatSimTime(state.simTimeSec);
   const nextTrains = state.trains.map((t) => {
     if (t.id !== proposal.trainId) return t;
+    const isOvertake = proposal.purpose === 'OVERTAKE_HOLD';
+    const isHolding = proposal.purpose === 'HOLD_OUTSIDE';
+    const eventText = isOvertake
+      ? `Route locked for overtake hold (${proposal.summary})`
+      : isHolding
+      ? `Route locked to outside holding (${proposal.holdingAreaLabel ?? 'Outer Track'})`
+      : `Route locked (${proposal.summary})`;
     return {
       ...t,
       lockedRouteId: proposal.id,
       assignedPlatform: proposal.targetPlatform ?? t.assignedPlatform,
       routeSegmentQueue: [...proposal.segmentIds],
+      overtakeTargetTrainNumber: isOvertake
+        ? (proposal.overtakeTargetTrainNumber ?? t.overtakeTargetTrainNumber)
+        : t.overtakeTargetTrainNumber,
+      overtakeHoldUntilSec: isOvertake ? state.simTimeSec + 28 : t.overtakeHoldUntilSec,
+      holdingLocationLabel: isHolding
+        ? (proposal.holdingAreaLabel ?? 'Outer Holding Area')
+        : t.holdingLocationLabel,
+      holdingReason: isHolding ? proposal.aiReason : t.holdingReason,
+      holdingSinceSimSec: isHolding ? (t.holdingSinceSimSec ?? state.simTimeSec) : t.holdingSinceSimSec,
+      movementHistory: [
+        ...t.movementHistory,
+        {
+          simTimeStr: timeStr,
+          event: eventText,
+          segmentLabel: t.currentSegmentId,
+          speedKmh: Math.round(t.currentSpeedKmh),
+        },
+      ],
       status:
         proposal.purpose === 'DEPARTURE'
           ? ('READY_FOR_DEPARTURE' as const)
@@ -241,8 +268,12 @@ export function evaluateSignalChange(
     };
   }
 
-  // Verify every track circuit in the route is clear of other trains
-  for (const segId of route.segmentIds) {
+  const sigSegIdx = route.segmentIds.indexOf(signal.segmentId);
+  const segmentsToCheck =
+    sigSegIdx >= 0 ? route.segmentIds.slice(sigSegIdx + 1) : route.segmentIds;
+
+  // Verify every track circuit ahead in the route is clear of other trains
+  for (const segId of segmentsToCheck) {
     const seg = state.segments.find((s) => s.id === segId);
     if (!seg) continue;
     if (seg.obstructed) {
@@ -304,10 +335,14 @@ export function evaluateSignalChange(
     }
   }
 
-  // Verify all required points are locked in exact position
+  // Verify all required points (or remaining downstream points) are locked in exact position
   for (const reqPt of route.requiredPoints) {
     const pt = state.points.find((p) => p.id === reqPt.pointId);
-    if (!pt || !pt.locked || pt.position !== reqPt.position || pt.faulted) {
+    if (!pt) continue;
+    if (sigSegIdx >= 0 && !segmentsToCheck.includes(pt.trunkSegmentId) && !segmentsToCheck.includes(pt.normalSegmentId) && !segmentsToCheck.includes(pt.reverseSegmentId)) {
+      continue;
+    }
+    if (!pt.locked || pt.position !== reqPt.position || pt.faulted) {
       return {
         allowed: false,
         feedback: {
@@ -359,8 +394,8 @@ export function evaluateSignalChange(
       };
     }
 
-    // If THROUGH pass, ensure exit starter is not RED unless route covers the whole path
-    if (route.purpose === 'THROUGH' && route.exitSignalId) {
+    // If THROUGH pass, ensure downstream exit starter (when clearing Home signal) is not RED
+    if (route.purpose === 'THROUGH' && route.exitSignalId && route.exitSignalId !== signal.id) {
       const exitSig = state.signals.find((s) => s.id === route.exitSignalId);
       if (exitSig && exitSig.aspect === 'RED') {
         return {

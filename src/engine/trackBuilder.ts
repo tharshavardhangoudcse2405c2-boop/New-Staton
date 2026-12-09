@@ -67,14 +67,23 @@ export function buildStationYard(station: StationDefinition): BuiltYardGraph {
 
 function buildSingleLineCrossingYard(station: StationDefinition): BuiltYardGraph {
   const segments: TrackSegment[] = [
-    // Left single-line block (UP approach / DOWN departure)
-    seg('BLK_W_OUTER', 'West Single-Line Block', 1, 20, 280, 220, 280, 100, 'BOTH', {
-      nextSegmentIds: ['THROAT_W_MAIN'],
+    // Left single-line blocks (Outer Pre-Block, Outer Home, Designated Holding Siding)
+    seg('BLK_W_PRE', 'West Block Section', 1, 15, 280, 115, 280, 100, 'BOTH', {
+      nextSegmentIds: ['BLK_W_OUTER', 'BLK_W_HOLD'],
       prevSegmentIds: [],
     }),
-    seg('THROAT_W_MAIN', 'West Throat', 1, 220, 280, 320, 280, 55, 'BOTH', {
+    seg('BLK_W_OUTER', 'West Outer Home Area', 1, 115, 280, 235, 280, 100, 'BOTH', {
+      nextSegmentIds: ['THROAT_W_MAIN'],
+      prevSegmentIds: ['BLK_W_PRE'],
+    }),
+    seg('BLK_W_HOLD', 'West Outer Holding Track', 0, 115, 195, 235, 195, 35, 'BOTH', {
+      isLoopLine: true,
+      nextSegmentIds: ['THROAT_W_MAIN'],
+      prevSegmentIds: ['BLK_W_PRE'],
+    }),
+    seg('THROAT_W_MAIN', 'West Throat', 1, 235, 280, 320, 280, 55, 'BOTH', {
       nextSegmentIds: ['LEAD_W_PF1', 'PF2_SEG', 'LEAD_W_PF3'],
-      prevSegmentIds: ['BLK_W_OUTER'],
+      prevSegmentIds: ['BLK_W_OUTER', 'BLK_W_HOLD'],
     }),
     // Turnout leads West
     seg('LEAD_W_PF1', 'West Lead PF-1', 0, 320, 280, 400, 150, 30, 'BOTH', {
@@ -122,13 +131,22 @@ function buildSingleLineCrossingYard(station: StationDefinition): BuiltYardGraph
       prevSegmentIds: ['PF3_SEG'],
     }),
 
-    seg('THROAT_E_MAIN', 'East Throat', 1, 880, 280, 980, 280, 55, 'BOTH', {
+    seg('THROAT_E_MAIN', 'East Throat', 1, 880, 280, 965, 280, 55, 'BOTH', {
       nextSegmentIds: ['BLK_E_OUTER'],
       prevSegmentIds: ['LEAD_E_PF1', 'PF2_SEG', 'LEAD_E_PF3'],
     }),
-    seg('BLK_E_OUTER', 'East Single-Line Block', 1, 980, 280, 1180, 280, 100, 'BOTH', {
-      nextSegmentIds: [],
-      prevSegmentIds: ['THROAT_E_MAIN'],
+    seg('BLK_E_OUTER', 'East Outer Home Area', 1, 1085, 280, 965, 280, 100, 'BOTH', {
+      nextSegmentIds: ['THROAT_E_MAIN'],
+      prevSegmentIds: ['BLK_E_PRE', 'THROAT_E_MAIN'],
+    }),
+    seg('BLK_E_HOLD', 'East Outer Holding Track', 2, 1085, 365, 965, 365, 35, 'BOTH', {
+      isLoopLine: true,
+      nextSegmentIds: ['THROAT_E_MAIN'],
+      prevSegmentIds: ['BLK_E_PRE'],
+    }),
+    seg('BLK_E_PRE', 'East Block Section', 1, 1185, 280, 1085, 280, 100, 'BOTH', {
+      nextSegmentIds: ['BLK_E_OUTER', 'BLK_E_HOLD'],
+      prevSegmentIds: ['BLK_E_OUTER'],
     }),
   ];
 
@@ -189,13 +207,49 @@ function buildSingleLineCrossingYard(station: StationDefinition): BuiltYardGraph
 
   const signals: RailwaySignal[] = [
     {
+      id: 'S1_UP_BLK',
+      name: 'S1A · UP Outer Block',
+      kind: 'HOME',
+      direction: 'UP',
+      segmentId: 'BLK_W_PRE',
+      x: 110,
+      y: 256,
+      aspect: 'RED',
+      greenAspectFault: false,
+      lockedRouteId: null,
+    },
+    {
       id: 'S1_UP_HOME',
       name: 'S1 · UP Home',
       kind: 'HOME',
       direction: 'UP',
       segmentId: 'BLK_W_OUTER',
-      x: 215,
+      x: 230,
       y: 256,
+      aspect: 'RED',
+      greenAspectFault: false,
+      lockedRouteId: null,
+    },
+    {
+      id: 'S1B_UP_HOLD',
+      name: 'S1B · UP Holding Signal',
+      kind: 'HOME',
+      direction: 'UP',
+      segmentId: 'BLK_W_HOLD',
+      x: 230,
+      y: 173,
+      aspect: 'RED',
+      greenAspectFault: false,
+      lockedRouteId: null,
+    },
+    {
+      id: 'S2_DN_BLK',
+      name: 'S2A · DN Outer Block',
+      kind: 'HOME',
+      direction: 'DOWN',
+      segmentId: 'BLK_E_PRE',
+      x: 1090,
+      y: 304,
       aspect: 'RED',
       greenAspectFault: false,
       lockedRouteId: null,
@@ -206,8 +260,20 @@ function buildSingleLineCrossingYard(station: StationDefinition): BuiltYardGraph
       kind: 'HOME',
       direction: 'DOWN',
       segmentId: 'BLK_E_OUTER',
-      x: 985,
+      x: 970,
       y: 304,
+      aspect: 'RED',
+      greenAspectFault: false,
+      lockedRouteId: null,
+    },
+    {
+      id: 'S2B_DN_HOLD',
+      name: 'S2B · DN Holding Signal',
+      kind: 'HOME',
+      direction: 'DOWN',
+      segmentId: 'BLK_E_HOLD',
+      x: 970,
+      y: 387,
       aspect: 'RED',
       greenAspectFault: false,
       lockedRouteId: null,
@@ -345,18 +411,27 @@ function buildDoubleLineStationYard(station: StationDefinition): BuiltYardGraph 
 
   const segments: TrackSegment[] = [
     // UP Corridor (West -> East, left -> right)
-    seg('UP_APP_OUTER', `UP Approach (${station.upCorridor.split('/')[0].trim()})`, 1, 20, yPF2, 210, yPF2, 120, 'UP', {
-      nextSegmentIds: ['UP_THROAT_W'],
+    seg('UP_APP_PRE', `UP Block Section (${station.upCorridor.split('/')[0].trim()})`, 1, 15, yPF2, 110, yPF2, 120, 'UP', {
+      nextSegmentIds: ['UP_APP_OUTER', 'UP_HOLD_OUTER'],
       prevSegmentIds: [],
     }),
-    seg('UP_THROAT_W', 'UP West Throat', 1, 210, yPF2, 300, yPF2, 60, 'UP', {
+    seg('UP_APP_OUTER', 'UP Outer Home Area', 1, 110, yPF2, 215, yPF2, 120, 'UP', {
+      nextSegmentIds: ['UP_THROAT_W'],
+      prevSegmentIds: ['UP_APP_PRE'],
+    }),
+    seg('UP_HOLD_OUTER', 'UP Outer Holding Track', 0, 110, yPF1, 215, yPF1, 35, 'UP', {
+      isLoopLine: true,
+      nextSegmentIds: ['UP_THROAT_W'],
+      prevSegmentIds: ['UP_APP_PRE'],
+    }),
+    seg('UP_THROAT_W', 'UP West Throat', 1, 215, yPF2, 300, yPF2, 60, 'UP', {
       nextSegmentIds: [
         'UP_LEAD_W_PF1',
         'PF2_SEG',
         'XOVER_W_DN',
         ...(hasPF5 ? ['UP_LEAD_W_PF5'] : []),
       ],
-      prevSegmentIds: ['UP_APP_OUTER'],
+      prevSegmentIds: ['UP_APP_OUTER', 'UP_HOLD_OUTER'],
     }),
 
     // UP Turnouts West
@@ -432,18 +507,26 @@ function buildDoubleLineStationYard(station: StationDefinition): BuiltYardGraph 
     }),
 
     // DOWN Corridor (East -> West, right -> left)
-    // Note: x1 -> x2 is oriented in travel direction (right -> left) so interpolation 0..1 moves smoothly!
-    seg('DN_APP_OUTER', `DN Approach (${station.downCorridor.split('/')[0].trim()})`, 2, 1180, yPF3, 990, yPF3, 120, 'DOWN', {
-      nextSegmentIds: ['DN_THROAT_E'],
+    seg('DN_APP_PRE', `DN Block Section (${station.downCorridor.split('/')[0].trim()})`, 2, 1185, yPF3, 1090, yPF3, 120, 'DOWN', {
+      nextSegmentIds: ['DN_APP_OUTER', 'DN_HOLD_OUTER'],
       prevSegmentIds: [],
     }),
-    seg('DN_THROAT_E', 'DN East Throat', 2, 990, yPF3, 900, yPF3, 60, 'DOWN', {
+    seg('DN_APP_OUTER', 'DN Outer Home Area', 2, 1090, yPF3, 985, yPF3, 120, 'DOWN', {
+      nextSegmentIds: ['DN_THROAT_E'],
+      prevSegmentIds: ['DN_APP_PRE'],
+    }),
+    seg('DN_HOLD_OUTER', 'DN Outer Holding Track', 3, 1090, yPF4, 985, yPF4, 35, 'DOWN', {
+      isLoopLine: true,
+      nextSegmentIds: ['DN_THROAT_E'],
+      prevSegmentIds: ['DN_APP_PRE'],
+    }),
+    seg('DN_THROAT_E', 'DN East Throat', 2, 985, yPF3, 900, yPF3, 60, 'DOWN', {
       nextSegmentIds: [
         'DN_LEAD_E_PF4',
         'PF3_SEG',
         ...(hasPF6 ? ['DN_LEAD_E_PF6'] : []),
       ],
-      prevSegmentIds: ['DN_APP_OUTER'],
+      prevSegmentIds: ['DN_APP_OUTER', 'DN_HOLD_OUTER'],
     }),
 
     // DN Turnouts East
@@ -655,13 +738,49 @@ function buildDoubleLineStationYard(station: StationDefinition): BuiltYardGraph 
 
   const signals: RailwaySignal[] = [
     {
+      id: 'S1_UP_BLK',
+      name: 'S1A · UP Outer Block',
+      kind: 'HOME',
+      direction: 'UP',
+      segmentId: 'UP_APP_PRE',
+      x: 105,
+      y: yPF2 - 22,
+      aspect: 'RED',
+      greenAspectFault: false,
+      lockedRouteId: null,
+    },
+    {
       id: 'S1_UP_HOME',
       name: 'S1 · UP Home',
       kind: 'HOME',
       direction: 'UP',
       segmentId: 'UP_APP_OUTER',
-      x: 205,
+      x: 210,
       y: yPF2 - 22,
+      aspect: 'RED',
+      greenAspectFault: false,
+      lockedRouteId: null,
+    },
+    {
+      id: 'S1B_UP_HOLD',
+      name: 'S1B · UP Holding Signal',
+      kind: 'HOME',
+      direction: 'UP',
+      segmentId: 'UP_HOLD_OUTER',
+      x: 210,
+      y: yPF1 - 22,
+      aspect: 'RED',
+      greenAspectFault: false,
+      lockedRouteId: null,
+    },
+    {
+      id: 'S2_DN_BLK',
+      name: 'S2A · DN Outer Block',
+      kind: 'HOME',
+      direction: 'DOWN',
+      segmentId: 'DN_APP_PRE',
+      x: 1095,
+      y: yPF3 + 22,
       aspect: 'RED',
       greenAspectFault: false,
       lockedRouteId: null,
@@ -672,8 +791,20 @@ function buildDoubleLineStationYard(station: StationDefinition): BuiltYardGraph 
       kind: 'HOME',
       direction: 'DOWN',
       segmentId: 'DN_APP_OUTER',
-      x: 995,
+      x: 990,
       y: yPF3 + 22,
+      aspect: 'RED',
+      greenAspectFault: false,
+      lockedRouteId: null,
+    },
+    {
+      id: 'S2B_DN_HOLD',
+      name: 'S2B · DN Holding Signal',
+      kind: 'HOME',
+      direction: 'DOWN',
+      segmentId: 'DN_HOLD_OUTER',
+      x: 990,
+      y: yPF4 + 22,
       aspect: 'RED',
       greenAspectFault: false,
       lockedRouteId: null,

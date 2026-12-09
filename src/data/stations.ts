@@ -1,4 +1,5 @@
 import { StationDefinition } from '../engine/types';
+import { EXTRA_INDIAN_STATIONS } from './extraStations';
 
 export const RAILWAY_ZONES: Array<{ code: string; name: string }> = [
   { code: 'NR', name: 'Northern Railway (NR)' },
@@ -6,6 +7,7 @@ export const RAILWAY_ZONES: Array<{ code: string; name: string }> = [
   { code: 'WR', name: 'Western Railway (WR)' },
   { code: 'SR', name: 'Southern Railway (SR)' },
   { code: 'ER', name: 'Eastern Railway (ER)' },
+  { code: 'NER', name: 'North Eastern Railway (NER)' },
   { code: 'SCR', name: 'South Central Railway (SCR)' },
   { code: 'WCR', name: 'West Central Railway (WCR)' },
   { code: 'NCR', name: 'North Central Railway (NCR)' },
@@ -43,9 +45,16 @@ export const INDIAN_STATES: Array<{ code: string; name: string }> = [
   { code: 'HP', name: 'Himachal Pradesh' },
   { code: 'GA', name: 'Goa' },
   { code: 'JK', name: 'Jammu & Kashmir' },
+  { code: 'TR', name: 'Tripura' },
+  { code: 'NL', name: 'Nagaland' },
+  { code: 'AR', name: 'Arunachal Pradesh' },
+  { code: 'MN', name: 'Manipur' },
+  { code: 'MZ', name: 'Mizoram' },
+  { code: 'ML', name: 'Meghalaya' },
+  { code: 'PY', name: 'Puducherry' },
 ];
 
-export const INDIAN_STATIONS: StationDefinition[] = [
+const CORE_STATIONS: Array<Omit<StationDefinition, 'stationCategory'>> = [
   {
     code: 'NDLS',
     name: 'New Delhi',
@@ -846,4 +855,19 @@ export const INDIAN_STATIONS: StationDefinition[] = [
     description:
       'High-frequency diamond-city trunk station handling Flying Ranee, Vande Bharat, and Tapi Valley diversions.',
   },
+];
+
+const CORE_WITH_CATEGORY: StationDefinition[] = CORE_STATIONS.map((st) => ({
+  ...st,
+  stationCategory:
+    st.layoutType === 'MAJOR_TERMINAL_CORRIDOR' || ['NDLS', 'HWH', 'CNB'].includes(st.code)
+      ? 'MAJOR_TERMINAL'
+      : st.layoutType === 'SINGLE_LINE_CROSSING' && st.platforms <= 3
+      ? 'INTERMEDIATE'
+      : 'JUNCTION',
+}));
+
+export const INDIAN_STATIONS: StationDefinition[] = [
+  ...CORE_WITH_CATEGORY,
+  ...EXTRA_INDIAN_STATIONS,
 ];
