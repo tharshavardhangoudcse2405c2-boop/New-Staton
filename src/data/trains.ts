@@ -1,4 +1,29 @@
-import { TrainTemplate } from '../engine/types';
+import { TrainCategory, TrainTemplate } from '../engine/types';
+
+export const TRAIN_CATEGORY_LABELS: Record<TrainCategory, string> = {
+  VANDE_BHARAT: 'Vande Bharat',
+  AMRIT_BHARAT: 'Amrit Bharat',
+  RAJDHANI: 'Rajdhani Express',
+  SHATABDI: 'Shatabdi Express',
+  JAN_SHATABDI: 'Jan Shatabdi',
+  DURONTO: 'Duronto Express',
+  GARIB_RATH: 'Garib Rath',
+  HUMSAFAR: 'Humsafar Express',
+  ANTYODAYA: 'Antyodaya Express',
+  SUPERFAST: 'Superfast Express',
+  INTERCITY: 'Intercity Express',
+  EXPRESS: 'Mail / Express',
+  SPECIAL: 'Special Train',
+  MEMU: 'MEMU',
+  DEMU: 'DEMU',
+  LOCAL_EMU: 'Suburban / MMTS',
+  PASSENGER: 'Passenger',
+  FREIGHT: 'Freight Rake',
+};
+
+export function formatTrainCategoryLabel(cat: TrainCategory): string {
+  return TRAIN_CATEGORY_LABELS[cat] ?? cat.replace('_', ' ');
+}
 
 export const INDIAN_TRAINS_CATALOG: TrainTemplate[] = [
   {

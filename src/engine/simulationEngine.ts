@@ -10,6 +10,7 @@ import {
   SignalAspect,
   SimulationState,
   StationDefinition,
+  StationTrainService,
   TimeOfDay,
   TimetableEntry,
   UpcomingStopInfo,
@@ -35,6 +36,8 @@ export interface SimTickSideEffect {
     signalName?: string;
     signalAspect?: SignalAspect;
     weather?: WeatherCondition;
+    delayMinutes?: number;
+    speedLimitKmh?: number;
     extraContext?: string;
   };
   announcementTrigger?: {
@@ -123,27 +126,56 @@ export function createInitialSimulationState(
   weather: WeatherCondition = 'CLEAR',
   tutorialActive = false,
   timeOfDay: TimeOfDay = 'MORNING',
-  scenario: ScenarioDefinition | null = null
+  scenario: ScenarioDefinition | null = null,
+  stationServices?: StationTrainService[],
+  servicesMeta?: { dataSource?: string; lastUpdatedDate?: string }
 ): SimulationState {
   const yard = buildStationYard(station);
   const startSimTime = getStartSecondsForTimeOfDay(timeOfDay);
+  const hasRealServices = Boolean(stationServices && stationServices.length > 0);
 
-  // Build simulated upcoming timetable entries for realism
-  const initialTimetable: TimetableEntry[] = INDIAN_TRAINS_CATALOG.slice(0, 6).map((tpl, idx) => ({
-    id: `TT-INIT-${tpl.number}`,
-    trainNumber: tpl.number,
-    trainName: tpl.name,
-    category: tpl.category,
-    direction: idx % 2 === 0 ? 'UP' : 'DOWN',
-    origin: tpl.origin,
-    destination: tpl.destination,
-    scheduledArrivalSec: startSimTime + (idx + 1) * 35,
-    scheduledDepartureSec: startSimTime + (idx + 1) * 35 + Math.max(18, tpl.defaultStopMinutes * 4),
-    platformNumber: null,
-    delayMinutes: scenario?.delayBiasMinutes ? (idx % 2 === 0 ? scenario.delayBiasMinutes : 0) : 0,
-    status: 'ON_TIME',
-    isSimulatedSchedule: true,
-  }));
+  // Build upcoming timetable entries from station-specific verified/distributed services (or offline fallback for unit tests)
+  const initialTimetable: TimetableEntry[] = hasRealServices
+    ? stationServices!.slice(0, 8).map((svc, idx) => ({
+        id: `TT-INIT-${svc.number}`,
+        trainNumber: svc.number,
+        trainName: svc.name,
+        category: svc.category,
+        direction: svc.direction,
+        origin: svc.origin,
+        destination: svc.destination,
+        scheduledArrivalSec: startSimTime + (idx + 1) * 35,
+        scheduledDepartureSec:
+          startSimTime + (idx + 1) * 35 + (svc.requiresStop ? Math.max(18, svc.defaultStopMinutes * 4) : 10),
+        platformNumber: null,
+        delayMinutes: scenario?.delayBiasMinutes ? (idx % 2 === 0 ? scenario.delayBiasMinutes : 0) : 0,
+        status: 'ON_TIME',
+        isSimulatedSchedule: svc.isSimulatedService,
+        isSimulatedService: svc.isSimulatedService,
+        dataSource: svc.dataSource,
+        lastUpdatedDate: svc.lastUpdatedDate,
+        requiresStop: svc.requiresStop,
+        viaSummary: `${svc.previousStationName} -> ${station.name} -> ${svc.nextStationName}`,
+      }))
+    : INDIAN_TRAINS_CATALOG.slice(0, 6).map((tpl, idx) => ({
+        id: `TT-INIT-${tpl.number}`,
+        trainNumber: tpl.number,
+        trainName: tpl.name,
+        category: tpl.category,
+        direction: idx % 2 === 0 ? 'UP' : 'DOWN',
+        origin: tpl.origin,
+        destination: tpl.destination,
+        scheduledArrivalSec: startSimTime + (idx + 1) * 35,
+        scheduledDepartureSec: startSimTime + (idx + 1) * 35 + Math.max(18, tpl.defaultStopMinutes * 4),
+        platformNumber: null,
+        delayMinutes: scenario?.delayBiasMinutes ? (idx % 2 === 0 ? scenario.delayBiasMinutes : 0) : 0,
+        status: 'ON_TIME',
+        isSimulatedSchedule: true,
+        isSimulatedService: true,
+        dataSource: 'Offline Simulation Catalog',
+        lastUpdatedDate: '2026-04-01',
+        requiresStop: tpl.category !== 'FREIGHT',
+      }));
 
   const state: SimulationState = {
     station,
@@ -176,7 +208,9 @@ export function createInitialSimulationState(
         title: scenario
           ? `Scenario Started: ${scenario.title}`
           : `Shift Commenced at ${station.name} (${station.code})`,
-        detail: `${station.zone} · ${station.platforms} Platforms · ${difficulty} Mode. Review AI routes and control signals manually.`,
+        detail: `${station.zone} · ${station.platforms} Platforms · ${difficulty} Mode${
+          hasRealServices ? ` · ${stationServices!.length} station-specific services loaded` : ''
+        }. Review AI routes and control signals manually.`,
       },
     ],
     performance: {
@@ -195,6 +229,10 @@ export function createInitialSimulationState(
     nextTrainSpawnSec: startSimTime + 4,
     nextFaultCheckSec: startSimTime + (scenario?.id === 'emergency-ops' ? 35 : 75),
     ohePowerOk: true,
+    stationServices: stationServices ?? [],
+    nextServiceCursor: 0,
+    servicesDataSource: servicesMeta?.dataSource ?? (hasRealServices ? stationServices![0].dataSource : 'Offline Simulation Catalog'),
+    servicesLastUpdatedDate: servicesMeta?.lastUpdatedDate ?? '2026-04-01',
   };
 
   const firstSpawn = spawnTrainIntoState(state, 'UP', true);
@@ -228,7 +266,68 @@ export function spawnTrainIntoState(
   const isSingleLine =
     state.station.layoutType === 'SINGLE_LINE_CROSSING' || state.station.platforms <= 3;
 
-  const direction: 'UP' | 'DOWN' = forcedDirection ?? (Math.random() < 0.52 ? 'UP' : 'DOWN');
+  const activeNums = new Set(state.trains.map((t) => t.number));
+  const stationServices = state.stationServices ?? [];
+
+  // Select station-specific service if available & not overridden by forcedTemplateNumber from legacy unit tests
+  let selectedService: StationTrainService | null = null;
+  let nextCursor = state.nextServiceCursor ?? 0;
+
+  if (options?.forcedTemplateNumber) {
+    selectedService =
+      stationServices.find((s) => s.number === options.forcedTemplateNumber) ?? null;
+  } else if (stationServices.length > 0) {
+    const candidates = stationServices.filter((s) => {
+      if (activeNums.has(s.number)) return false;
+      if (forcePassengerStop && (s.category === 'FREIGHT' || !s.requiresStop)) return false;
+      if (forcedDirection && s.direction !== forcedDirection) return false;
+      return true;
+    });
+
+    const fallbackCandidates =
+      candidates.length > 0
+        ? candidates
+        : stationServices.filter((s) => {
+            if (activeNums.has(s.number)) return false;
+            if (forcePassengerStop && s.category === 'FREIGHT') return false;
+            return true;
+          });
+
+    if (fallbackCandidates.length > 0) {
+      if (state.scenario?.freightBias && Math.random() < 0.45) {
+        selectedService =
+          fallbackCandidates.find((s) => s.category === 'FREIGHT' || s.category === 'SUPERFAST') ??
+          fallbackCandidates[0];
+      } else {
+        // Walk from cursor to ensure distinct trains rotate smoothly without immediate repetition
+        const startIdx = nextCursor % fallbackCandidates.length;
+        selectedService = fallbackCandidates[startIdx];
+        nextCursor = (nextCursor + 1) % Math.max(1, stationServices.length);
+      }
+    }
+  }
+
+  const fallbackPool = INDIAN_TRAINS_CATALOG.filter((t) => {
+    if (options?.forcedTemplateNumber && t.number === options.forcedTemplateNumber) return true;
+    if (activeNums.has(t.number)) return false;
+    if (forcePassengerStop && t.category === 'FREIGHT') return false;
+    if (state.scenario?.freightBias && Math.random() < 0.55) {
+      return t.category === 'FREIGHT' || t.category === 'SUPERFAST' || t.category === 'VANDE_BHARAT';
+    }
+    return true;
+  });
+
+  const fallbackTpl =
+    (options?.forcedTemplateNumber
+      ? INDIAN_TRAINS_CATALOG.find((t) => t.number === options.forcedTemplateNumber)
+      : undefined) ||
+    (forcePassengerStop
+      ? fallbackPool.find((t) => t.number === '12727') || fallbackPool[0]
+      : fallbackPool[Math.floor(Math.random() * fallbackPool.length)]) ||
+    INDIAN_TRAINS_CATALOG[0];
+
+  const direction: 'UP' | 'DOWN' =
+    forcedDirection ?? selectedService?.direction ?? (Math.random() < 0.52 ? 'UP' : 'DOWN');
 
   // Support multi-berth outer approach & designated holding tracks so multiple trains can wait outside independently
   const candidateApproachSegIds = options?.forcedSegmentId
@@ -250,39 +349,30 @@ export function spawnTrainIntoState(
   }
   const approachSegId = approachSeg.id;
 
-  const activeNums = new Set(state.trains.map((t) => t.number));
-  const pool = INDIAN_TRAINS_CATALOG.filter((t) => {
-    if (options?.forcedTemplateNumber && t.number === options.forcedTemplateNumber) return true;
-    if (activeNums.has(t.number)) return false;
-    if (forcePassengerStop && t.category === 'FREIGHT') return false;
-    if (state.scenario?.freightBias && Math.random() < 0.55) {
-      return t.category === 'FREIGHT' || t.category === 'SUPERFAST' || t.category === 'VANDE_BHARAT';
-    }
-    return true;
-  });
+  const trainNum = selectedService ? selectedService.number : fallbackTpl.number;
+  const trainName = selectedService ? selectedService.name : fallbackTpl.name;
+  const trainCategory = selectedService ? selectedService.category : fallbackTpl.category;
+  const trainLoco = selectedService ? selectedService.locoClass : fallbackTpl.locoClass;
+  const trainMaxSpeed = selectedService ? selectedService.maxSpeedKmh : fallbackTpl.maxSpeedKmh;
+  const trainCoaches = selectedService ? selectedService.lengthCoaches : fallbackTpl.lengthCoaches;
+  const trainDefaultStopMin = selectedService
+    ? selectedService.defaultStopMinutes
+    : fallbackTpl.defaultStopMinutes;
 
-  const template =
-    (options?.forcedTemplateNumber
-      ? INDIAN_TRAINS_CATALOG.find((t) => t.number === options.forcedTemplateNumber)
-      : undefined) ||
-    (forcePassengerStop
-      ? pool.find((t) => t.number === '12727') || pool[0]
-      : pool[Math.floor(Math.random() * pool.length)]) ||
-    INDIAN_TRAINS_CATALOG[0];
-
-  // Deterministic stop assignment: scheduled stops never randomly vanish.
-  // At small HALTs, premium Superfast/Rajdhani/Shatabdi/Vande Bharat and Freight run non-stop unless forced.
   const isPremiumExpress =
-    template.category === 'VANDE_BHARAT' ||
-    template.category === 'RAJDHANI' ||
-    template.category === 'SHATABDI' ||
-    template.category === 'SUPERFAST';
-  const defaultRequiresStop =
-    state.station.stationCategory === 'HALT' && (isPremiumExpress || template.category === 'FREIGHT')
-      ? false
-      : template.category === 'FREIGHT'
-      ? false
-      : true;
+    trainCategory === 'VANDE_BHARAT' ||
+    trainCategory === 'RAJDHANI' ||
+    trainCategory === 'SHATABDI' ||
+    trainCategory === 'DURONTO' ||
+    trainCategory === 'SUPERFAST';
+  const defaultRequiresStop = selectedService
+    ? selectedService.requiresStop
+    : state.station.stationCategory === 'HALT' && (isPremiumExpress || trainCategory === 'FREIGHT')
+    ? false
+    : trainCategory === 'FREIGHT'
+    ? false
+    : true;
+
   const requiresStop =
     options?.forcedRequiresStop !== undefined
       ? options.forcedRequiresStop
@@ -300,36 +390,55 @@ export function spawnTrainIntoState(
       ? Math.floor(Math.random() * 12) + 2
       : 0;
 
-  const trainId = `TRN-${template.number}-${Math.floor(state.simTimeSec)}-${state.trains.length}`;
+  const trainId = `TRN-${trainNum}-${Math.floor(state.simTimeSec)}-${state.trains.length}`;
   const startProgress = 0.08;
   const x = approachSeg.x1 + (approachSeg.x2 - approachSeg.x1) * startProgress;
   const y = approachSeg.y1 + (approachSeg.y2 - approachSeg.y1) * startProgress;
   const angleRad = Math.atan2(approachSeg.y2 - approachSeg.y1, approachSeg.x2 - approachSeg.x1);
 
   const schedArr = state.simTimeSec + 25;
-  const schedDep = schedArr + (requiresStop ? Math.max(16, template.defaultStopMinutes * 4) : 12);
-  const initialSpeed = Math.min(80, template.maxSpeedKmh * 0.72);
+  const schedDep = schedArr + (requiresStop ? Math.max(16, trainDefaultStopMin * 4) : 12);
+  const initialSpeed = Math.min(80, trainMaxSpeed * 0.72);
   const simTimeStr = formatSimTime(state.simTimeSec);
-  const originName = direction === 'UP' ? state.station.upCorridor.split('/')[0].trim() : template.origin;
-  const destinationName =
-    direction === 'UP' ? state.station.downCorridor.split('/')[0].trim() : template.destination;
+  const originName = selectedService
+    ? selectedService.origin
+    : direction === 'UP'
+    ? state.station.upCorridor.split('/')[0].trim()
+    : fallbackTpl.origin;
+  const destinationName = selectedService
+    ? selectedService.destination
+    : direction === 'UP'
+    ? state.station.downCorridor.split('/')[0].trim()
+    : fallbackTpl.destination;
+
+  const upcomingStops: UpcomingStopInfo[] = selectedService
+    ? selectedService.routeSequence.map((rs) => ({
+        stationCode: rs.stationCode,
+        stationName:
+          rs.stationCode === state.station.code
+            ? `${rs.stationName} (Current)`
+            : rs.stationName,
+        scheduledStop:
+          rs.stationCode === state.station.code ? requiresStop : rs.scheduledStop,
+      }))
+    : buildUpcomingStops(state.station, direction, requiresStop, destinationName);
 
   const isSpawnedInHoldOrPre =
     approachSegId.includes('PRE') || approachSegId.includes('HOLD');
 
   const newTrain: ActiveTrain = {
     id: trainId,
-    number: template.number,
-    name: template.name,
-    category: template.category,
-    locoClass: template.locoClass,
+    number: trainNum,
+    name: trainName,
+    category: trainCategory,
+    locoClass: trainLoco,
     direction,
     origin: originName,
     destination: destinationName,
-    maxSpeedKmh: template.maxSpeedKmh,
+    maxSpeedKmh: trainMaxSpeed,
     currentSpeedKmh: initialSpeed,
-    lengthCoaches: template.lengthCoaches,
-    priorityRank: getTrainPriorityRank(template.category),
+    lengthCoaches: trainCoaches,
+    priorityRank: getTrainPriorityRank(trainCategory),
     scheduledArrivalSec: schedArr,
     estimatedArrivalSec: schedArr + delayMin * 60,
     scheduledDepartureSec: schedDep,
@@ -344,7 +453,7 @@ export function spawnTrainIntoState(
     dwellRemainingSec: requiresStop
       ? state.tutorialActive
         ? 14
-        : 16 + template.defaultStopMinutes * 2
+        : 16 + Math.max(2, trainDefaultStopMin) * 2
       : 0,
     holdingSinceSimSec: isSpawnedInHoldOrPre ? state.simTimeSec : null,
     holdingReason: isSpawnedInHoldOrPre
@@ -353,13 +462,21 @@ export function spawnTrainIntoState(
     holdingLocationLabel: isSpawnedInHoldOrPre ? approachSeg.label : null,
     overtakeHoldUntilSec: null,
     overtakeTargetTrainNumber: null,
-    upcomingStops: buildUpcomingStops(state.station, direction, requiresStop, destinationName),
+    upcomingStops,
+    routeSequence: selectedService?.routeSequence,
+    previousStationName: selectedService?.previousStationName,
+    nextStationName: selectedService?.nextStationName,
+    isSimulatedService: selectedService ? selectedService.isSimulatedService : true,
+    dataSource: selectedService?.dataSource ?? 'Offline Simulation Catalog',
+    lastUpdatedDate: selectedService?.lastUpdatedDate ?? '2026-04-01',
     movementHistory: [
       {
         simTimeStr,
         event: isSpawnedInHoldOrPre
           ? `Staged outside on ${approachSeg.label}`
-          : `Approaching ${state.station.code} outer section`,
+          : `Approaching ${state.station.code} outer section${
+              selectedService?.previousStationName ? ` (from ${selectedService.previousStationName})` : ''
+            }`,
         segmentLabel: approachSeg.label,
         speedKmh: Math.round(initialSpeed),
       },
@@ -392,7 +509,14 @@ export function spawnTrainIntoState(
     platformNumber: null,
     delayMinutes: delayMin,
     status: delayMin > 3 ? 'DELAYED' : 'APPROACHING',
-    isSimulatedSchedule: true,
+    isSimulatedSchedule: newTrain.isSimulatedService ?? true,
+    isSimulatedService: newTrain.isSimulatedService ?? true,
+    dataSource: newTrain.dataSource,
+    lastUpdatedDate: newTrain.lastUpdatedDate,
+    requiresStop,
+    viaSummary: selectedService
+      ? `${selectedService.previousStationName} -> ${state.station.name} -> ${selectedService.nextStationName}`
+      : undefined,
   };
   const nextTimetable =
     existingTTIdx >= 0
@@ -419,6 +543,7 @@ export function spawnTrainIntoState(
     timetable: nextTimetable,
     selectedTrainId: state.selectedTrainId ?? trainId,
     events: nextEvents,
+    nextServiceCursor: nextCursor,
   };
 
   const proposal = generateRouteProposalForTrain(nextState, newTrain);
@@ -1133,6 +1258,31 @@ export function stepSimulation(
                 }
               : undefined,
         });
+
+        if (spawnedTrain.delayMinutes >= 5) {
+          effects.push({
+            radioTrigger: {
+              speaker: 'CONTROL_ROOM',
+              eventType: 'TRAIN_DELAYED',
+              trainNumber: spawnedTrain.number,
+              trainName: spawnedTrain.name,
+              delayMinutes: spawnedTrain.delayMinutes,
+            },
+          });
+        }
+
+        if (state.weather === 'FOG' || state.weather === 'HEAVY_RAIN') {
+          effects.push({
+            radioTrigger: {
+              speaker: 'ASSISTANT_LOCO_PILOT',
+              eventType: 'SPEED_RESTRICTION',
+              trainNumber: spawnedTrain.number,
+              trainName: spawnedTrain.name,
+              weather: state.weather,
+              speedLimitKmh: state.weather === 'FOG' ? 30 : 45,
+            },
+          });
+        }
       }
     }
     state = {
@@ -1158,11 +1308,25 @@ export function stepSimulation(
       const { state: afterInc, incident } = triggerDynamicIncident(state);
       state = afterInc;
       if (incident) {
+        const incSpeaker: RadioCharacter =
+          incident.type === 'TRACK_OBSTRUCTION' ||
+          incident.type === 'SIGNAL_FAILURE' ||
+          incident.type === 'POINT_FAILURE'
+            ? 'SIGNAL_OPERATOR'
+            : 'CONTROL_ROOM';
+        const incEventType =
+          incident.type === 'TRACK_OBSTRUCTION'
+            ? 'TRACK_OBSTRUCTION'
+            : incident.type === 'SIGNAL_FAILURE' || incident.type === 'POINT_FAILURE'
+            ? 'SIGNAL_FAULT'
+            : 'EMERGENCY_ALERT';
+
         effects.push({
           soundTrigger: 'ALERT',
           radioTrigger: {
-            speaker: 'STATION_MASTER',
-            eventType: 'SIGNAL_FAULT',
+            speaker: incSpeaker,
+            eventType: incEventType,
+            platformName: incident.type === 'TRACK_OBSTRUCTION' ? incident.affectedLabel : undefined,
             signalName: incident.affectedLabel,
             extraContext: incident.description,
           },
@@ -1387,6 +1551,15 @@ export function stepSimulation(
           title: `Train ${train.number} Berthed at Platform ${currentSeg.platformNumber}`,
           detail: `${train.name} halted safely at Platform ${currentSeg.platformNumber}. Passenger boarding underway.`,
         });
+        effects.push({
+          radioTrigger: {
+            speaker: 'STATION_MASTER',
+            eventType: 'PLATFORM_CONFIRMATION',
+            trainNumber: train.number,
+            trainName: train.name,
+            platformName: `Platform ${currentSeg.platformNumber ?? 1}`,
+          },
+        });
         updatedTrains.push(train);
         continue;
       } else if (train.segmentProgress > 0.25) {
@@ -1608,7 +1781,7 @@ export function stepSimulation(
 
           effects.push({
             radioTrigger: {
-              speaker: 'STATION_MASTER',
+              speaker: 'CONTROL_ROOM',
               eventType: 'TRAIN_CLEARED',
               trainNumber: train.number,
               trainName: train.name,

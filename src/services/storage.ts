@@ -15,6 +15,7 @@ export const DEFAULT_SETTINGS: GameSettings = {
   highContrastDiagram: false,
   graphicsQuality: 'HIGH',
   preferOfflineVoice: false,
+  languagePreference: 'AUTO',
 };
 
 export function loadSettings(): GameSettings {

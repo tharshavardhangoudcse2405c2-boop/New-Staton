@@ -1,28 +1,33 @@
 import React from 'react';
-import { Megaphone, Radio, Volume2, VolumeX } from 'lucide-react';
-import { RadioCharacter, RadioMessage } from '../engine/types';
+import { Globe, Megaphone, Radio, Volume2, VolumeX } from 'lucide-react';
+import {
+  LANGUAGE_SELECTOR_OPTIONS,
+  RADIO_CHARACTER_PROFILES,
+  ResolvedLanguageInfo,
+} from '../engine/languageConfig';
+import { LanguagePreference, RadioMessage } from '../engine/types';
 
 interface WalkieTalkiePanelProps {
   messages: RadioMessage[];
   radioEnabled: boolean;
   announcementsEnabled: boolean;
   volume: number;
+  activeLanguage: ResolvedLanguageInfo;
+  languagePreference: LanguagePreference;
+  onChangeLanguagePreference: (pref: LanguagePreference) => void;
   onToggleRadio: () => void;
   onToggleAnnouncements: () => void;
   onChangeVolume: (vol: number) => void;
 }
-
-const CHARACTERS: Array<{ id: RadioCharacter; name: string; role: string }> = [
-  { id: 'STATION_MASTER', name: 'Station Master AI', role: 'Panel & Interlocking' },
-  { id: 'LOCO_PILOT', name: 'Loco Pilot AI', role: 'Cab Radio' },
-  { id: 'TRAIN_GUARD', name: 'Train Guard AI', role: 'Brake Van' },
-];
 
 export const WalkieTalkiePanel: React.FC<WalkieTalkiePanelProps> = ({
   messages,
   radioEnabled,
   announcementsEnabled,
   volume,
+  activeLanguage,
+  languagePreference,
+  onChangeLanguagePreference,
   onToggleRadio,
   onToggleAnnouncements,
   onChangeVolume,
@@ -32,20 +37,39 @@ export const WalkieTalkiePanel: React.FC<WalkieTalkiePanelProps> = ({
 
   return (
     <section className="rounded-xl border border-slate-800 bg-[#111827] p-3.5 flex flex-col gap-3">
-      {/* Radio Header + Controls */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex items-center gap-2">
-          <Radio className={`w-4 h-4 ${radioEnabled ? 'text-emerald-400' : 'text-slate-500'}`} />
+      {/* Radio Header + State Language Indicator & Controls */}
+      <div className="flex flex-wrap items-center justify-between gap-2.5">
+        <div className="flex flex-wrap items-center gap-2 min-w-0">
+          <Radio className={`w-4 h-4 shrink-0 ${radioEnabled ? 'text-emerald-400' : 'text-slate-500'}`} />
           <h3 className="font-display font-semibold text-sm text-white">
             Railway VHF Radio & Station PA
           </h3>
-          <span className="text-[11px] text-slate-400 hidden sm:inline">
-            · Spoken Hindi Voice · English Subtitles
+          <span className="text-[11px] text-slate-400 hidden md:inline">
+            · Automatic {activeLanguage.label} ({activeLanguage.nativeLabel}) · Matching Subtitles
           </span>
         </div>
 
-        <div className="flex items-center flex-wrap gap-2.5">
-          <div className="flex items-center gap-2">
+        <div className="flex items-center flex-wrap gap-2">
+          {/* Quick Regional Language Selector (Automatic by State or Manual Override) */}
+          <div className="inline-flex items-center gap-1.5 px-2 py-1 rounded-lg border border-slate-700 bg-[#0B111A]">
+            <Globe className="w-3.5 h-3.5 text-amber-400 shrink-0" />
+            <select
+              aria-label="Radio and Announcement Language"
+              value={languagePreference}
+              onChange={(e) => onChangeLanguagePreference(e.target.value as LanguagePreference)}
+              className="bg-transparent text-xs font-medium text-slate-200 focus:outline-none cursor-pointer pr-1"
+            >
+              {LANGUAGE_SELECTOR_OPTIONS.map((opt) => (
+                <option key={opt.value} value={opt.value} className="bg-[#0F172A] text-slate-100">
+                  {opt.value === 'AUTO'
+                    ? `Auto · ${activeLanguage.label}`
+                    : `${opt.label} (${opt.nativeLabel})`}
+                </option>
+              ))}
+            </select>
+          </div>
+
+          <div className="flex items-center gap-1.5">
             {radioEnabled || announcementsEnabled ? (
               <Volume2 className="w-4 h-4 text-slate-300" />
             ) : (
@@ -59,7 +83,7 @@ export const WalkieTalkiePanel: React.FC<WalkieTalkiePanelProps> = ({
               value={volume}
               onChange={(e) => onChangeVolume(Number(e.target.value))}
               aria-label="Walkie-talkie radio volume"
-              className="w-20 sm:w-24 accent-amber-500 cursor-pointer"
+              className="w-16 sm:w-20 accent-amber-500 cursor-pointer"
             />
           </div>
 
@@ -90,10 +114,10 @@ export const WalkieTalkiePanel: React.FC<WalkieTalkiePanelProps> = ({
         </div>
       </div>
 
-      {/* 3 AI Character Speaking Indicators + Live English Subtitle */}
-      <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch">
-        <div className="lg:col-span-5 grid grid-cols-3 gap-2">
-          {CHARACTERS.map((ch) => {
+      {/* 6 Automatic AI Staff Units + Live Regional Subtitle Readout */}
+      <div className="grid grid-cols-1 xl:grid-cols-12 gap-3 items-stretch">
+        <div className="xl:col-span-6 grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-1.5">
+          {RADIO_CHARACTER_PROFILES.map((ch) => {
             const isSpeaking =
               activeSpeaking?.speaker === ch.id && activeSpeaking?.kind !== 'ANNOUNCEMENT';
             return (
@@ -106,18 +130,18 @@ export const WalkieTalkiePanel: React.FC<WalkieTalkiePanelProps> = ({
                 }`}
               >
                 <div className="font-semibold truncate text-[11px] text-slate-200">
-                  {ch.name}
+                  {ch.title}
                 </div>
                 <div className="text-[10px] text-slate-400 truncate mt-0.5">
-                  {isSpeaking ? 'Speaking (Hindi)...' : ch.role}
+                  {isSpeaking ? `Speaking (${activeLanguage.label})` : ch.shortRole}
                 </div>
               </div>
             );
           })}
         </div>
 
-        {/* Current Live English Subtitle Readout */}
-        <div className="lg:col-span-7 rounded-lg border border-slate-800 bg-[#0B111A] px-3.5 py-2.5 flex flex-col justify-center">
+        {/* Live Subtitle Directly Matching Spoken Regional Language */}
+        <div className="xl:col-span-6 rounded-lg border border-slate-800 bg-[#0B111A] px-3.5 py-2.5 flex flex-col justify-center">
           {latestMessage ? (
             <>
               <div className="flex items-center justify-between gap-2 text-[11px] font-medium">
@@ -127,26 +151,27 @@ export const WalkieTalkiePanel: React.FC<WalkieTalkiePanelProps> = ({
                   }
                 >
                   {latestMessage.speakerLabel}
-                  {latestMessage.trainNumber ? ` · Train ${latestMessage.trainNumber}` : ''}
-                  {latestMessage.isPlaying ? ' · Hindi Audio Active' : ''}
+                  {latestMessage.trainNumber ? ` · ${latestMessage.trainNumber}` : ''}
+                  {latestMessage.isPlaying ? ` · ${latestMessage.languageLabel}` : ''}
                 </span>
                 <span className="font-mono text-slate-500 tabular-nums">
                   {latestMessage.simTimeStr}
                 </span>
               </div>
               <p className="text-xs sm:text-sm text-slate-100 mt-0.5 leading-snug">
-                “{latestMessage.englishText}”
+                “{latestMessage.text}”
               </p>
             </>
           ) : (
             <p className="text-xs text-slate-400">
-              VHF Channel 16 & Platform PA Standby — AI staff radio and passenger announcements play in Hindi with live English subtitles.
+              VHF Channel 16 Standby · Automatic {activeLanguage.label} ({activeLanguage.nativeLabel})
+              {activeLanguage.isAutomatic ? ` detected for ${activeLanguage.detectedFromState}` : ' manual mode'}.
             </p>
           )}
         </div>
       </div>
 
-      {/* Compact English Communication History */}
+      {/* Communication Log Matching Spoken Language */}
       {messages.length > 0 && (
         <div className="max-h-24 overflow-y-auto border-t border-slate-800/80 pt-2 space-y-1.5 pr-1">
           {messages.slice(0, 14).map((msg) => (
@@ -162,10 +187,10 @@ export const WalkieTalkiePanel: React.FC<WalkieTalkiePanelProps> = ({
                 >
                   {msg.speakerLabel}:{' '}
                 </span>
-                <span className="text-slate-200">{msg.englishText}</span>
+                <span className="text-slate-200">{msg.text}</span>
               </div>
               <span className="font-mono text-[10px] text-slate-500 tabular-nums shrink-0">
-                {msg.simTimeStr}
+                {msg.languageLabel} · {msg.simTimeStr}
               </span>
             </div>
           ))}

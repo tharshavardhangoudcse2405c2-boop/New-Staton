@@ -10,21 +10,26 @@ import {
   stepSimulation,
 } from './engine/simulationEngine';
 import { formatSimTime } from './engine/safetyEngine';
+import { resolveStationLanguage } from './engine/languageConfig';
 import {
   CameraView,
   CareerStats,
   DifficultyLevel,
   GameSettings,
+  LanguagePreference,
   RadioCharacter,
   RadioMessage,
+  ResolvedLanguage,
   SaveSlot,
   ScenarioDefinition,
   SignalAspect,
   SimulationState,
   StationDefinition,
+  StationTrainService,
   TimeOfDay,
   WeatherCondition,
 } from './engine/types';
+import type { StationServicesResponse } from './engine/dbTypes';
 import { commsManager } from './services/commsManager';
 import { soundEngine } from './services/soundEffects';
 import {
@@ -73,7 +78,17 @@ export default function App() {
     incidents: 0,
   });
 
-  // Sync audio & voice settings into sound & comms engines
+  const activeLanguageInfo = resolveStationLanguage(
+    simState?.station.state ?? 'Delhi',
+    simState?.station.stateCode ?? 'DL',
+    settings.languagePreference
+  );
+
+  // Sync automatic station-state language & audio settings into sound & comms engines
+  useEffect(() => {
+    commsManager.setActiveLanguage(activeLanguageInfo);
+  }, [activeLanguageInfo.code, activeLanguageInfo.isAutomatic, activeLanguageInfo.detectedFromState]);
+
   useEffect(() => {
     commsManager.setRadioEnabled(settings.radioEnabled);
     commsManager.setAnnouncementsEnabled(settings.announcementsEnabled);
@@ -96,14 +111,22 @@ export default function App() {
       eventType: string,
       simSnapshot: SimulationState,
       details?: {
+        language?: ResolvedLanguage;
         trainNumber?: string;
         trainName?: string;
         platformName?: string;
         signalName?: string;
         signalAspect?: SignalAspect;
+        delayMinutes?: number;
+        speedLimitKmh?: number;
         extraContext?: string;
       }
     ) => {
+      const langInfo = resolveStationLanguage(
+        simSnapshot.station.state,
+        simSnapshot.station.stateCode,
+        settings.languagePreference
+      );
       commsManager.dispatch(
         {
           speaker,
@@ -112,6 +135,7 @@ export default function App() {
           stationCode: simSnapshot.station.code,
           simTimeStr: formatSimTime(simSnapshot.simTimeSec),
           weather: simSnapshot.weather,
+          language: details?.language ?? langInfo.code,
           ...details,
         },
         (msg) => {
@@ -124,7 +148,7 @@ export default function App() {
         }
       );
     },
-    []
+    [settings.languagePreference]
   );
 
   const pushAnnouncement = useCallback(
@@ -141,12 +165,18 @@ export default function App() {
         extraContext?: string;
       }
     ) => {
+      const langInfo = resolveStationLanguage(
+        simSnapshot.station.state,
+        simSnapshot.station.stateCode,
+        settings.languagePreference
+      );
       commsManager.dispatchAnnouncement(
         {
           ...ann,
           stationName: simSnapshot.station.name,
           stationCode: simSnapshot.station.code,
           simTimeStr: formatSimTime(simSnapshot.simTimeSec),
+          language: langInfo.code,
         },
         (msg) => {
           setRadioMessages((prev) => [msg, ...prev].slice(0, 32));
@@ -158,10 +188,10 @@ export default function App() {
         }
       );
     },
-    []
+    [settings.languagePreference]
   );
 
-  const handleStartStation = (
+  const handleStartStation = async (
     station: StationDefinition,
     difficulty: DifficultyLevel,
     weather: WeatherCondition,
@@ -172,13 +202,34 @@ export default function App() {
     commsManager.stopCurrentPlayback();
     setRadioMessages([]);
     setRejectionExplanation(null);
+
+    let stationServices: StationTrainService[] = [];
+    let servicesMeta: { dataSource?: string; lastUpdatedDate?: string } | undefined;
+    try {
+      const res = await fetch(
+        `/api/stations/${encodeURIComponent(station.code)}/services?limit=60`
+      );
+      if (res.ok) {
+        const payload: StationServicesResponse = await res.json();
+        stationServices = payload.services ?? [];
+        servicesMeta = {
+          dataSource: payload.dataSource,
+          lastUpdatedDate: payload.lastUpdatedDate,
+        };
+      }
+    } catch {
+      // Offline fallback handled cleanly inside createInitialSimulationState
+    }
+
     const fresh = createInitialSimulationState(
       station,
       difficulty,
       weather,
       tutorialActive,
       timeOfDay,
-      scenario
+      scenario,
+      stationServices,
+      servicesMeta
     );
     lastRecordedPerfRef.current = {
       trains: 0,
@@ -187,6 +238,13 @@ export default function App() {
       mistakes: 0,
       incidents: 0,
     };
+    const detectedLang = resolveStationLanguage(
+      fresh.station.state,
+      fresh.station.stateCode,
+      settings.languagePreference
+    );
+    commsManager.setActiveLanguage(detectedLang);
+
     setSimState(fresh);
     setCameraView('OVERVIEW');
     soundEngine.playStationChime();
@@ -194,6 +252,7 @@ export default function App() {
     if (fresh.trains[0]) {
       const tr = fresh.trains[0];
       pushRadioMessage('LOCO_PILOT', 'TRAIN_APPROACHING', fresh, {
+        language: detectedLang.code,
         trainNumber: tr.number,
         trainName: tr.name,
         extraContext: `Approaching outer home signal in ${tr.direction} direction.`,
@@ -212,6 +271,12 @@ export default function App() {
       mistakes: slot.state.performance.safetyViolationsAttempted,
       incidents: slot.state.performance.incidentsResolved ?? 0,
     };
+    const loadedLang = resolveStationLanguage(
+      slot.state.station.state,
+      slot.state.station.stateCode,
+      settings.languagePreference
+    );
+    commsManager.setActiveLanguage(loadedLang);
     setSimState({ ...slot.state, paused: false });
     soundEngine.playStationChime();
   };
@@ -353,7 +418,9 @@ export default function App() {
 
     if (ok && prop) {
       soundEngine.playPointLockClick();
-      pushRadioMessage('STATION_MASTER', 'ROUTE_ACCEPTED', next, {
+      const speaker: RadioCharacter =
+        prop.purpose === 'DEPARTURE' ? 'STATION_MASTER' : 'SIGNAL_OPERATOR';
+      pushRadioMessage(speaker, 'ROUTE_ACCEPTED', next, {
         trainNumber: prop.trainNumber,
         trainName: prop.trainName,
         platformName: prop.targetPlatform ? `Platform ${prop.targetPlatform}` : 'Main Line',
@@ -415,7 +482,7 @@ export default function App() {
     const sig = next.signals.find((s) => s.id === signalId);
     if (!allowed) {
       soundEngine.playSafetyBuzzer();
-      pushRadioMessage('STATION_MASTER', 'SAFETY_BLOCKED', next, {
+      pushRadioMessage('SIGNAL_OPERATOR', 'SAFETY_BLOCKED', next, {
         signalName: sig?.name ?? signalId,
       });
       return;
@@ -425,12 +492,22 @@ export default function App() {
     if (aspect !== 'RED' && sig?.lockedRouteId) {
       const route = next.proposals.find((p) => p.id === sig.lockedRouteId);
       if (route) {
-        pushRadioMessage('STATION_MASTER', 'SIGNAL_CLEARED', next, {
-          trainNumber: route.trainNumber,
-          trainName: route.trainName,
-          signalName: sig.name,
-          signalAspect: aspect,
-        });
+        if (sig.kind === 'STARTER' || sig.kind === 'ADVANCE_STARTER') {
+          pushRadioMessage('STATION_MASTER', 'DEPARTURE_CLEARANCE', next, {
+            trainNumber: route.trainNumber,
+            trainName: route.trainName,
+            platformName: route.targetPlatform ? `Platform ${route.targetPlatform}` : '1',
+            signalName: sig.name,
+            signalAspect: aspect,
+          });
+        } else {
+          pushRadioMessage('SIGNAL_OPERATOR', 'SIGNAL_CLEARED', next, {
+            trainNumber: route.trainNumber,
+            trainName: route.trainName,
+            signalName: sig.name,
+            signalAspect: aspect,
+          });
+        }
       }
     }
   };
@@ -485,7 +562,21 @@ export default function App() {
         onToggleCamera={setCameraView}
         onTogglePause={() => setSimState((s) => (s ? { ...s, paused: !s.paused } : s))}
         onChangeSpeed={(speed) => setSimState((s) => (s ? { ...s, speedMultiplier: speed } : s))}
-        onChangeWeather={(weather) => setSimState((s) => (s ? { ...s, weather } : s))}
+        onChangeWeather={(weather) => {
+          setSimState((s) => {
+            if (!s) return s;
+            const next = { ...s, weather };
+            if ((weather === 'FOG' || weather === 'HEAVY_RAIN') && next.trains[0]) {
+              const t0 = next.trains[0];
+              pushRadioMessage('ASSISTANT_LOCO_PILOT', 'SPEED_RESTRICTION', next, {
+                trainNumber: t0.number,
+                trainName: t0.name,
+                speedLimitKmh: weather === 'FOG' ? 30 : 45,
+              });
+            }
+            return next;
+          });
+        }}
         onChangeTimeOfDay={(timeOfDay) => setSimState((s) => (s ? { ...s, timeOfDay } : s))}
         onSaveShift={handleSaveShift}
         onToggleTutorial={() =>
@@ -624,6 +715,11 @@ export default function App() {
           radioEnabled={settings.radioEnabled}
           announcementsEnabled={settings.announcementsEnabled}
           volume={settings.radioVolume}
+          activeLanguage={activeLanguageInfo}
+          languagePreference={settings.languagePreference}
+          onChangeLanguagePreference={(pref: LanguagePreference) =>
+            setSettings((prev) => ({ ...prev, languagePreference: pref }))
+          }
           onToggleRadio={() =>
             setSettings((prev) => ({ ...prev, radioEnabled: !prev.radioEnabled }))
           }
@@ -642,6 +738,7 @@ export default function App() {
       {showSettingsModal && (
         <SettingsGuideModal
           settings={settings}
+          activeLanguage={activeLanguageInfo}
           onUpdateSettings={setSettings}
           onClose={() => setShowSettingsModal(false)}
         />

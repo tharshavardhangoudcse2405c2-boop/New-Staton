@@ -12,6 +12,7 @@ import {
   TrainFront,
   XCircle,
 } from 'lucide-react';
+import { formatTrainCategoryLabel } from '../data/trains';
 import { analyzeTrafficRecommendations } from '../engine/routePlannerAI';
 import { formatSimTime } from '../engine/safetyEngine';
 import { ActiveTrain, RouteProposal, SimulationState } from '../engine/types';
@@ -483,6 +484,22 @@ const TrainInfoCard: React.FC<{
 
       <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] pt-1 border-t border-slate-800/80">
         <div>
+          <span className="text-slate-500 block">Category</span>
+          <span className="text-slate-200 font-medium truncate block">
+            {formatTrainCategoryLabel(train.category)}
+          </span>
+        </div>
+        <div>
+          <span className="text-slate-500 block">Service Source</span>
+          <span
+            className={`font-medium truncate block ${
+              train.isSimulatedService ? 'text-amber-300' : 'text-emerald-400'
+            }`}
+          >
+            {train.isSimulatedService ? 'Simulated Operational' : 'Verified IR Route'}
+          </span>
+        </div>
+        <div>
           <span className="text-slate-500 block">Origin</span>
           <span className="text-slate-200 font-medium truncate block">{train.origin}</span>
         </div>
@@ -524,6 +541,11 @@ const TrainInfoCard: React.FC<{
             {formatStatusLabel(train.status, train.brokenDown)}
           </span>
         </div>
+        {train.dataSource && (
+          <div className="col-span-2 text-[10px] text-slate-500 truncate">
+            Source: {train.dataSource} ({train.lastUpdatedDate ?? '2026-04-01'})
+          </div>
+        )}
       </div>
 
       {(train.holdingReason || waitSec > 0) && (

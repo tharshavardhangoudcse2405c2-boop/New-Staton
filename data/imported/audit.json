@@ -1,0 +1,353 @@
+{
+  "generatedAtIso": "2026-12-09T13:59:45.365Z",
+  "dataSourcesSummary": "DataMeet Railways Open GeoJSON + Prasenjit IR Registry + Verified Modern Services + India State Spatial Boundaries",
+  "lastVerifiedDate": "2026-04-01",
+  "totalImportedStations": 8994,
+  "activeOperationalStations": 7993,
+  "passengerServingStations": 8432,
+  "haltStations": 439,
+  "goodsOnlyStations": 11,
+  "closedStations": 0,
+  "unverifiedRecords": 551,
+  "duplicateRecordsRemoved": 8990,
+  "missingStationCodes": 0,
+  "missingStateCount": 110,
+  "missingZoneCount": 4208,
+  "missingCoordinatesCount": 296,
+  "recordsPendingVerification": 4372,
+  "verifiedTrackProfiles": 71,
+  "simulatedTrackLayouts": 8923,
+  "totalRealTrainsImported": 5223,
+  "totalScheduleStopsImported": 417080,
+  "stateCoverage": [
+    {
+      "state": "Uttar Pradesh",
+      "stateCode": "UP",
+      "count": 1217
+    },
+    {
+      "state": "Maharashtra",
+      "stateCode": "MH",
+      "count": 756
+    },
+    {
+      "state": "Bihar",
+      "stateCode": "BR",
+      "count": 712
+    },
+    {
+      "state": "West Bengal",
+      "stateCode": "WB",
+      "count": 696
+    },
+    {
+      "state": "Rajasthan",
+      "stateCode": "RJ",
+      "count": 630
+    },
+    {
+      "state": "Gujarat",
+      "stateCode": "GJ",
+      "count": 626
+    },
+    {
+      "state": "Madhya Pradesh",
+      "stateCode": "MP",
+      "count": 612
+    },
+    {
+      "state": "Tamil Nadu",
+      "stateCode": "TN",
+      "count": 554
+    },
+    {
+      "state": "Andhra Pradesh",
+      "stateCode": "AP",
+      "count": 478
+    },
+    {
+      "state": "Karnataka",
+      "stateCode": "KA",
+      "count": 418
+    },
+    {
+      "state": "Odisha",
+      "stateCode": "OR",
+      "count": 315
+    },
+    {
+      "state": "Punjab",
+      "stateCode": "PB",
+      "count": 295
+    },
+    {
+      "state": "Jharkhand",
+      "stateCode": "JH",
+      "count": 289
+    },
+    {
+      "state": "Assam",
+      "stateCode": "AS",
+      "count": 276
+    },
+    {
+      "state": "Telangana",
+      "stateCode": "TS",
+      "count": 233
+    },
+    {
+      "state": "Haryana",
+      "stateCode": "HR",
+      "count": 206
+    },
+    {
+      "state": "Kerala",
+      "stateCode": "KL",
+      "count": 182
+    },
+    {
+      "state": "Chhattisgarh",
+      "stateCode": "CG",
+      "count": 160
+    },
+    {
+      "state": "UNKNOWN",
+      "stateCode": "UNK",
+      "count": 110
+    },
+    {
+      "state": "Himachal Pradesh",
+      "stateCode": "HP",
+      "count": 60
+    },
+    {
+      "state": "Delhi",
+      "stateCode": "DL",
+      "count": 49
+    },
+    {
+      "state": "Uttarakhand",
+      "stateCode": "UK",
+      "count": 45
+    },
+    {
+      "state": "Goa",
+      "stateCode": "GA",
+      "count": 22
+    },
+    {
+      "state": "Jammu & Kashmir",
+      "stateCode": "JK",
+      "count": 18
+    },
+    {
+      "state": "Tripura",
+      "stateCode": "TR",
+      "count": 16
+    },
+    {
+      "state": "Puducherry",
+      "stateCode": "PY",
+      "count": 6
+    },
+    {
+      "state": "Nagaland",
+      "stateCode": "NL",
+      "count": 3
+    },
+    {
+      "state": "Dadra & Nagar Haveli and Daman & Diu",
+      "stateCode": "DN",
+      "count": 3
+    },
+    {
+      "state": "Cross-Border (Bangladesh Link)",
+      "stateCode": "INTL",
+      "count": 2
+    },
+    {
+      "state": "Mizoram",
+      "stateCode": "MZ",
+      "count": 1
+    },
+    {
+      "state": "Chandigarh",
+      "stateCode": "CH",
+      "count": 1
+    },
+    {
+      "state": "Manipur",
+      "stateCode": "MN",
+      "count": 1
+    },
+    {
+      "state": "Arunachal Pradesh",
+      "stateCode": "AR",
+      "count": 1
+    },
+    {
+      "state": "Meghalaya",
+      "stateCode": "ML",
+      "count": 1
+    }
+  ],
+  "zoneCoverage": [
+    {
+      "zoneCode": "UNKNOWN",
+      "count": 4208
+    },
+    {
+      "zoneCode": "NR",
+      "count": 631
+    },
+    {
+      "zoneCode": "WR",
+      "count": 525
+    },
+    {
+      "zoneCode": "NWR",
+      "count": 433
+    },
+    {
+      "zoneCode": "SR",
+      "count": 368
+    },
+    {
+      "zoneCode": "SCR",
+      "count": 323
+    },
+    {
+      "zoneCode": "SWR",
+      "count": 295
+    },
+    {
+      "zoneCode": "ER",
+      "count": 289
+    },
+    {
+      "zoneCode": "NER",
+      "count": 283
+    },
+    {
+      "zoneCode": "NFR",
+      "count": 278
+    },
+    {
+      "zoneCode": "ECR",
+      "count": 235
+    },
+    {
+      "zoneCode": "CR",
+      "count": 223
+    },
+    {
+      "zoneCode": "WCR",
+      "count": 185
+    },
+    {
+      "zoneCode": "NCR",
+      "count": 171
+    },
+    {
+      "zoneCode": "SECR",
+      "count": 151
+    },
+    {
+      "zoneCode": "SER",
+      "count": 125
+    },
+    {
+      "zoneCode": "?",
+      "count": 121
+    },
+    {
+      "zoneCode": "ECoR",
+      "count": 86
+    },
+    {
+      "zoneCode": "KR",
+      "count": 64
+    }
+  ],
+  "categoryCounts": {
+    "MAJOR_TERMINAL": 43,
+    "JUNCTION": 731,
+    "SUBURBAN": 0,
+    "INTERMEDIATE": 7239,
+    "HALT": 439,
+    "GOODS": 11,
+    "OPERATIONAL": 531
+  },
+  "statusCounts": {
+    "ACTIVE": 7993,
+    "HALT": 439,
+    "GOODS_ONLY": 11,
+    "CLOSED": 0,
+    "UNVERIFIED": 551
+  },
+  "trainCategoryCounts": {
+    "DEMU": 15,
+    "SPECIAL": 140,
+    "EXPRESS": 1167,
+    "PASSENGER": 2378,
+    "JAN_SHATABDI": 40,
+    "GARIB_RATH": 54,
+    "MEMU": 304,
+    "INTERCITY": 166,
+    "SUPERFAST": 650,
+    "RAJDHANI": 48,
+    "SHATABDI": 32,
+    "DURONTO": 48,
+    "HUMSAFAR": 3,
+    "LOCAL_EMU": 165,
+    "VANDE_BHARAT": 8,
+    "AMRIT_BHARAT": 2,
+    "ANTYODAYA": 3
+  },
+  "sourceComparison": [
+    {
+      "sourceId": "datameet_stations",
+      "sourceName": "DataMeet Indian Railways Stations (GeoJSON)",
+      "sourceUrlOrPath": "https://github.com/datameet/railways/blob/master/stations.json",
+      "rawRecordCount": 8990,
+      "importedRecordCount": 8990,
+      "duplicatesMerged": 0,
+      "missingFieldWarnings": 4777,
+      "missingFromTargetCount": 0,
+      "lastSyncedDate": "2026-04-01"
+    },
+    {
+      "sourceId": "prasenjit_stations",
+      "sourceName": "Prasenjit Indian Railway Station Registry (JSON)",
+      "sourceUrlOrPath": "https://github.com/prasenjit-27/Indian-Railway-Data/blob/main/stations.json",
+      "rawRecordCount": 8990,
+      "importedRecordCount": 0,
+      "duplicatesMerged": 8990,
+      "missingFieldWarnings": 4777,
+      "missingFromTargetCount": 0,
+      "lastSyncedDate": "2026-04-01"
+    },
+    {
+      "sourceId": "curated_verified_profiles",
+      "sourceName": "Verified Station Operational Profiles & Post-2018 Terminals",
+      "sourceUrlOrPath": "src/data/stations.ts + SMVB Terminal",
+      "rawRecordCount": 105,
+      "importedRecordCount": 4,
+      "duplicatesMerged": 101,
+      "missingFieldWarnings": 0,
+      "missingFromTargetCount": 0,
+      "lastSyncedDate": "2026-04-01"
+    },
+    {
+      "sourceId": "datameet_trains_schedules",
+      "sourceName": "DataMeet Real Indian Trains & Stop Timetables",
+      "sourceUrlOrPath": "datameet/railways trains.json + schedules.json",
+      "rawRecordCount": 5208,
+      "importedRecordCount": 5208,
+      "duplicatesMerged": 0,
+      "missingFieldWarnings": 0,
+      "missingFromTargetCount": 0,
+      "lastSyncedDate": "2026-04-01"
+    }
+  ]
+}

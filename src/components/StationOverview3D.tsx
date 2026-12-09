@@ -147,9 +147,15 @@ function buildTrainGroup(train: ActiveTrain): {
   const isRajShatabdi =
     train.category === 'RAJDHANI' ||
     train.category === 'SHATABDI' ||
+    train.category === 'JAN_SHATABDI' ||
+    train.category === 'DURONTO' ||
+    train.category === 'AMRIT_BHARAT' ||
     train.category === 'SUPERFAST';
   const isFreight = train.category === 'FREIGHT';
-  const isLocal = train.category === 'LOCAL_EMU';
+  const isLocal =
+    train.category === 'LOCAL_EMU' ||
+    train.category === 'MEMU' ||
+    train.category === 'DEMU';
 
   // Primary materials with varied roughness/metalness
   const locoColor = isVandeBharat

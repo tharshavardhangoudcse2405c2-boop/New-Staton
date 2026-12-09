@@ -6,12 +6,22 @@ export type SignalKind = 'HOME' | 'STARTER' | 'ADVANCE_STARTER';
 
 export type TrainCategory =
   | 'VANDE_BHARAT'
+  | 'AMRIT_BHARAT'
   | 'RAJDHANI'
   | 'SHATABDI'
+  | 'JAN_SHATABDI'
+  | 'DURONTO'
+  | 'GARIB_RATH'
+  | 'HUMSAFAR'
+  | 'ANTYODAYA'
   | 'SUPERFAST'
   | 'EXPRESS'
+  | 'INTERCITY'
   | 'PASSENGER'
+  | 'MEMU'
+  | 'DEMU'
   | 'LOCAL_EMU'
+  | 'SPECIAL'
   | 'FREIGHT';
 
 export type TrainDirection = 'UP' | 'DOWN';
@@ -49,7 +59,30 @@ export type StationLayoutType =
   | 'BUSY_QUAD_CORRIDOR'
   | 'SINGLE_LINE_CROSSING';
 
-export type RadioCharacter = 'STATION_MASTER' | 'LOCO_PILOT' | 'TRAIN_GUARD';
+export type RadioCharacter =
+  | 'STATION_MASTER'
+  | 'LOCO_PILOT'
+  | 'ASSISTANT_LOCO_PILOT'
+  | 'TRAIN_GUARD'
+  | 'SIGNAL_OPERATOR'
+  | 'CONTROL_ROOM';
+
+export type ResolvedLanguage =
+  | 'Telugu'
+  | 'Hindi'
+  | 'Tamil'
+  | 'Kannada'
+  | 'Malayalam'
+  | 'Marathi'
+  | 'Bengali'
+  | 'Gujarati'
+  | 'Punjabi'
+  | 'Odia'
+  | 'Assamese'
+  | 'Urdu'
+  | 'English';
+
+export type LanguagePreference = 'AUTO' | ResolvedLanguage;
 
 export type IncidentType =
   | 'SIGNAL_FAILURE'
@@ -60,18 +93,74 @@ export type IncidentType =
   | 'EMERGENCY_TRAIN'
   | 'PLATFORM_CONGESTION';
 
-export type StationCategory = 'MAJOR_TERMINAL' | 'JUNCTION' | 'INTERMEDIATE' | 'HALT';
+export type StationCategory =
+  | 'MAJOR_TERMINAL'
+  | 'JUNCTION'
+  | 'SUBURBAN'
+  | 'INTERMEDIATE'
+  | 'HALT'
+  | 'GOODS'
+  | 'OPERATIONAL';
+
+export type OperationalStatus =
+  | 'ACTIVE'
+  | 'HALT'
+  | 'GOODS_ONLY'
+  | 'CLOSED'
+  | 'UNVERIFIED';
+
+export interface RouteStopSummary {
+  stationCode: string;
+  stationName: string;
+  arrivalTime: string;
+  departureTime: string;
+  day: number;
+  scheduledStop: boolean;
+}
+
+export interface StationTrainService {
+  number: string;
+  name: string;
+  category: TrainCategory;
+  locoClass: string;
+  maxSpeedKmh: number;
+  lengthCoaches: number;
+  defaultStopMinutes: number;
+  originCode: string;
+  origin: string;
+  destinationCode: string;
+  destination: string;
+  direction: TrainDirection;
+  requiresStop: boolean;
+  stationArrivalTime: string;
+  stationDepartureTime: string;
+  stationDay: number;
+  routeSequence: RouteStopSummary[];
+  previousStationName: string;
+  nextStationName: string;
+  isSimulatedService: boolean;
+  dataSource: string;
+  lastUpdatedDate: string;
+  zoneCode: string;
+  distanceKm: number;
+}
 
 export interface StationDefinition {
+  id?: string;
   code: string;
   name: string;
   hindiName: string;
+  alternativeNames?: string[];
   stationCategory: StationCategory;
+  operationalStatus?: OperationalStatus;
   state: string;
   stateCode: string;
   zone: string;
   zoneCode: string;
   division: string;
+  district?: string;
+  lat?: number | null;
+  lng?: number | null;
   platforms: number;
   layoutType: StationLayoutType;
   electrified: boolean;
@@ -82,6 +171,11 @@ export interface StationDefinition {
   trafficPerHour: number;
   infrastructureStatus: 'VERIFIED_PROFILE' | 'SIMULATED_CONFIG';
   infrastructureNote: string;
+  dataSource?: string;
+  lastVerifiedDate?: string;
+  servingTrainCount?: number;
+  stoppingTrainCount?: number;
+  connectedStationCodes?: string[];
   mapX: number;
   mapY: number;
   description: string;
@@ -246,6 +340,12 @@ export interface ActiveTrain {
   overtakeHoldUntilSec: number | null;
   overtakeTargetTrainNumber: string | null;
   upcomingStops: UpcomingStopInfo[];
+  routeSequence?: RouteStopSummary[];
+  previousStationName?: string;
+  nextStationName?: string;
+  isSimulatedService?: boolean;
+  dataSource?: string;
+  lastUpdatedDate?: string;
   movementHistory: TrainMovementLogEntry[];
   guardReadyReported: boolean;
   approachReported: boolean;
@@ -270,6 +370,11 @@ export interface TimetableEntry {
   delayMinutes: number;
   status: TimetableStatus;
   isSimulatedSchedule: boolean;
+  isSimulatedService?: boolean;
+  dataSource?: string;
+  lastUpdatedDate?: string;
+  requiresStop?: boolean;
+  viaSummary?: string;
 }
 
 export interface ActiveIncident {
@@ -314,8 +419,10 @@ export interface RadioMessage {
   speaker: RadioCharacter;
   speakerLabel: string;
   trainNumber?: string;
-  englishText: string;
-  hindiSpeechText: string;
+  text: string;
+  language: ResolvedLanguage;
+  languageLabel: string;
+  bcp47: string;
   isPlaying?: boolean;
   source: 'GEMINI' | 'LOCAL';
   kind?: 'RADIO' | 'ANNOUNCEMENT';
@@ -357,6 +464,7 @@ export interface GameSettings {
   highContrastDiagram: boolean;
   graphicsQuality: 'HIGH' | 'BALANCED';
   preferOfflineVoice: boolean;
+  languagePreference: LanguagePreference;
 }
 
 export interface SimulationState {
@@ -396,6 +504,10 @@ export interface SimulationState {
   nextTrainSpawnSec: number;
   nextFaultCheckSec: number;
   ohePowerOk: boolean;
+  stationServices?: StationTrainService[];
+  nextServiceCursor?: number;
+  servicesDataSource?: string;
+  servicesLastUpdatedDate?: string;
 }
 
 export interface SaveSlot {

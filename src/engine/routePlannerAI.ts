@@ -35,12 +35,32 @@ export function getTrainPriorityRank(category: TrainCategory): number {
       return 98;
     case 'SHATABDI':
       return 95;
+    case 'DURONTO':
+      return 93;
+    case 'AMRIT_BHARAT':
+      return 91;
+    case 'JAN_SHATABDI':
+      return 89;
+    case 'HUMSAFAR':
+      return 87;
     case 'SUPERFAST':
       return 85;
+    case 'GARIB_RATH':
+      return 82;
+    case 'ANTYODAYA':
+      return 76;
+    case 'INTERCITY':
+      return 74;
     case 'EXPRESS':
       return 70;
+    case 'SPECIAL':
+      return 66;
     case 'LOCAL_EMU':
       return 55;
+    case 'MEMU':
+      return 52;
+    case 'DEMU':
+      return 50;
     case 'PASSENGER':
       return 40;
     case 'FREIGHT':

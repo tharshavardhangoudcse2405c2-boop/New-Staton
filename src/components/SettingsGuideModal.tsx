@@ -1,15 +1,21 @@
 import React, { useState } from 'react';
-import { BookOpen, Keyboard, Sliders, X } from 'lucide-react';
-import { GameSettings } from '../engine/types';
+import { BookOpen, Globe, Keyboard, Sliders, X } from 'lucide-react';
+import {
+  LANGUAGE_SELECTOR_OPTIONS,
+  ResolvedLanguageInfo,
+} from '../engine/languageConfig';
+import { GameSettings, LanguagePreference } from '../engine/types';
 
 interface SettingsGuideModalProps {
   settings: GameSettings;
+  activeLanguage: ResolvedLanguageInfo;
   onUpdateSettings: (next: GameSettings) => void;
   onClose: () => void;
 }
 
 export const SettingsGuideModal: React.FC<SettingsGuideModalProps> = ({
   settings,
+  activeLanguage,
   onUpdateSettings,
   onClose,
 }) => {
@@ -89,10 +95,46 @@ export const SettingsGuideModal: React.FC<SettingsGuideModalProps> = ({
         <div className="p-5 overflow-y-auto space-y-5 text-xs sm:text-sm">
           {tab === 'SETTINGS' && (
             <div className="space-y-5">
+              {/* Regional Language Communication System */}
+              <div className="space-y-2.5 p-3.5 rounded-lg border border-slate-800 bg-[#0B111A]">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-2">
+                    <Globe className="w-4 h-4 text-amber-400" />
+                    <h3 className="font-display font-semibold text-white text-sm">
+                      Regional Language Voice & Subtitles
+                    </h3>
+                  </div>
+                  <span className="text-[11px] font-medium text-emerald-300">
+                    Active: {activeLanguage.label} ({activeLanguage.nativeLabel})
+                  </span>
+                </div>
+                <p className="text-xs text-slate-400">
+                  {activeLanguage.isAutomatic
+                    ? `Automatic mode selected ${activeLanguage.label} based on station state (${activeLanguage.detectedFromState}).`
+                    : `Manual override active (${activeLanguage.label}). Switch back to Automatic to follow station state.`}
+                </p>
+                <select
+                  aria-label="Preferred Regional Communication Language"
+                  value={settings.languagePreference}
+                  onChange={(e) =>
+                    patch({ languagePreference: e.target.value as LanguagePreference })
+                  }
+                  className="w-full rounded-lg border border-slate-700 bg-[#111827] px-3 py-2 text-xs sm:text-sm text-slate-100 focus:outline-none focus:border-amber-500 cursor-pointer"
+                >
+                  {LANGUAGE_SELECTOR_OPTIONS.map((opt) => (
+                    <option key={opt.value} value={opt.value}>
+                      {opt.value === 'AUTO'
+                        ? `Automatic (Default — Station State: ${activeLanguage.label})`
+                        : `${opt.label} (${opt.nativeLabel})`}
+                    </option>
+                  ))}
+                </select>
+              </div>
+
               {/* Audio Channel Controls */}
               <div className="space-y-3">
                 <h3 className="font-display font-semibold text-white text-sm">
-                  Audio & Hindi Voice Communications
+                  Audio & Automatic Staff Voice Channels
                 </h3>
 
                 <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
@@ -109,7 +151,7 @@ export const SettingsGuideModal: React.FC<SettingsGuideModalProps> = ({
                       VHF Staff Radio: {settings.radioEnabled ? 'ON' : 'OFF'}
                     </div>
                     <div className="text-xs text-slate-400 mt-0.5">
-                      Spoken Hindi walkie-talkie with Station Master, Loco Pilot & Guard.
+                      Automatic regional voice comms across Station Master, Loco Pilots, Guard, Signal Operator & Control Room.
                     </div>
                   </button>
 
@@ -126,7 +168,7 @@ export const SettingsGuideModal: React.FC<SettingsGuideModalProps> = ({
                       Station PA Announcements: {settings.announcementsEnabled ? 'ON' : 'OFF'}
                     </div>
                     <div className="text-xs text-slate-400 mt-0.5">
-                      Platform arrival, delay, and departure announcements in Hindi with English text.
+                      Platform arrival, delay, and departure announcements in the active station language with matching subtitles.
                     </div>
                   </button>
                 </div>
@@ -189,9 +231,9 @@ export const SettingsGuideModal: React.FC<SettingsGuideModalProps> = ({
 
                 <label className="flex items-center justify-between gap-3 p-3 rounded-lg border border-slate-800 bg-[#0B111A] cursor-pointer">
                   <div>
-                    <div className="font-medium text-white">Offline Browser Hindi Voice Mode</div>
+                    <div className="font-medium text-white">Offline Browser Voice Synthesis Mode</div>
                     <div className="text-xs text-slate-400">
-                      Use instant built-in speech synthesis instead of cloud TTS (useful offline).
+                      Use local device regional speech synthesis instead of cloud TTS (useful offline).
                     </div>
                   </div>
                   <input

@@ -34,6 +34,8 @@ function getStatusDisplay(status: TimetableStatus): { label: string; colorClass:
 }
 
 export const TimetablePanel: React.FC<TimetablePanelProps> = ({ state, onSelectTrain }) => {
+  const hasVerifiedServices = state.timetable.some((t) => !t.isSimulatedService);
+
   return (
     <aside className="rounded-xl border border-slate-800 bg-[#111827] flex flex-col h-full overflow-hidden">
       {/* Timetable Header */}
@@ -41,10 +43,18 @@ export const TimetablePanel: React.FC<TimetablePanelProps> = ({ state, onSelectT
         <div className="flex items-center gap-2 min-w-0">
           <Clock className="w-4 h-4 text-amber-400 shrink-0" />
           <h2 className="font-display font-semibold text-xs sm:text-sm text-white truncate">
-            Live Railway Timetable
+            Station Working Timetable
           </h2>
         </div>
-        <span className="text-[10px] text-slate-400 shrink-0">Simulated Schedule</span>
+        <span
+          className={`text-[10px] shrink-0 ${
+            hasVerifiedServices ? 'text-emerald-400' : 'text-amber-300'
+          }`}
+        >
+          {hasVerifiedServices
+            ? `IR Route Data · ${state.servicesLastUpdatedDate ?? '2026-04-01'}`
+            : 'Simulated Schedule'}
+        </span>
       </div>
 
       {/* Timetable Rows */}
@@ -61,7 +71,7 @@ export const TimetablePanel: React.FC<TimetablePanelProps> = ({ state, onSelectT
               disabled={!activeTrain}
               onClick={() => activeTrain && onSelectTrain(activeTrain.id)}
               className={`w-full text-left px-3 py-2.5 transition-colors ${
-                activeTrain ? 'cursor-pointer hover:bg-slate-800/50' : 'cursor-default opacity-80'
+                activeTrain ? 'cursor-pointer hover:bg-slate-800/50' : 'cursor-default opacity-85'
               } ${isSelected ? 'bg-amber-500/10' : ''}`}
             >
               <div className="flex items-center justify-between gap-2 text-xs">
@@ -76,13 +86,23 @@ export const TimetablePanel: React.FC<TimetablePanelProps> = ({ state, onSelectT
                 </span>
               </div>
 
+              <div className="mt-0.5 text-[10px] text-slate-400 truncate">
+                {entry.origin} → {entry.destination}
+                {entry.requiresStop === false ? ' · Non-Stop Pass' : ''}
+                {entry.isSimulatedService ? ' · Simulated Service' : ''}
+              </div>
+
               <div className="mt-1 flex items-center justify-between gap-2 text-[11px] text-slate-400 font-mono tabular-nums">
                 <span>
                   {formatHHMM(entry.scheduledArrivalSec)} → {formatHHMM(entry.scheduledDepartureSec)}
                 </span>
                 <div className="flex items-center gap-2 shrink-0">
                   <span className="text-slate-300">
-                    {entry.platformNumber ? `PF-${entry.platformNumber}` : 'PF --'}
+                    {entry.requiresStop === false
+                      ? 'THROUGH'
+                      : entry.platformNumber
+                      ? `PF-${entry.platformNumber}`
+                      : 'PF --'}
                   </span>
                   {entry.delayMinutes > 0 && (
                     <span className="text-red-400">+{entry.delayMinutes}m</span>
