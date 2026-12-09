@@ -1,5 +1,5 @@
-import React from 'react';
-import { AlertTriangle, CheckCircle2, Lock } from 'lucide-react';
+import React, { useState } from 'react';
+import { AlertTriangle, CheckCircle2, History, Lock } from 'lucide-react';
 import { SignalAspect, SimulationState } from '../engine/types';
 
 interface SignalControlDeskProps {
@@ -13,6 +13,8 @@ export const SignalControlDesk: React.FC<SignalControlDeskProps> = ({
   onSelectSignal,
   onSetSignalAspect,
 }) => {
+  const [showHistory, setShowHistory] = useState(false);
+
   const selectedSignal =
     state.signals.find((s) => s.id === state.selectedSignalId) ?? state.signals[0] ?? null;
 
@@ -24,7 +26,7 @@ export const SignalControlDesk: React.FC<SignalControlDeskProps> = ({
 
   return (
     <section className="rounded-xl border border-slate-800 bg-[#111827] p-3.5 flex flex-col gap-3">
-      {/* Top Row: Signal Selector Chips + Interlocking Lock State */}
+      {/* Top Row: Signal Selector Chips + Interlocking Lock State + History Toggle */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2 overflow-x-auto pb-1 max-w-full">
           <span className="text-xs font-medium text-slate-400 whitespace-nowrap shrink-0">
@@ -60,33 +62,47 @@ export const SignalControlDesk: React.FC<SignalControlDeskProps> = ({
           })}
         </div>
 
-        {selectedSignal && (
-          <div className="text-xs text-slate-300 whitespace-nowrap">
-            Selected: <strong className="text-white">{selectedSignal.name}</strong>
-            {selectedSignal.greenAspectFault && (
-              <span className="ml-2 text-red-400 font-medium">· Green Lamp Fault</span>
-            )}
-          </div>
-        )}
+        <div className="flex items-center gap-3 shrink-0">
+          {selectedSignal && (
+            <div className="text-xs text-slate-300 whitespace-nowrap">
+              <strong className="text-white">{selectedSignal.name}</strong>
+              {selectedSignal.greenAspectFault && (
+                <span className="ml-2 text-red-400 font-medium">· Green Lamp Fault</span>
+              )}
+            </div>
+          )}
+          <button
+            type="button"
+            onClick={() => setShowHistory((v) => !v)}
+            className={`inline-flex items-center gap-1 px-2.5 py-1 rounded-md border text-[11px] font-medium cursor-pointer ${
+              showHistory
+                ? 'border-amber-500/60 bg-amber-500/15 text-amber-300'
+                : 'border-slate-700 bg-[#0B111A] text-slate-400 hover:text-white'
+            }`}
+          >
+            <History className="w-3 h-3" />
+            <span>History ({state.signalHistory.length})</span>
+          </button>
+        </div>
       </div>
 
       {/* Main Signal Controls + Interlocking Status */}
       <div className="grid grid-cols-1 md:grid-cols-12 gap-3 items-center">
         {/* Three Player-Controlled Signal Buttons */}
-        <div className="md:col-span-6 grid grid-cols-3 gap-2.5">
+        <div className="md:col-span-6 grid grid-cols-3 gap-2">
           <button
             type="button"
             disabled={!selectedSignal}
             onClick={() => selectedSignal && onSetSignalAspect(selectedSignal.id, 'RED')}
             title="Stop train and withdraw movement authority"
-            className={`min-h-[48px] px-3 py-2.5 rounded-lg border font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            className={`min-h-[48px] px-2.5 py-2 rounded-lg border font-display font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
               selectedSignal?.aspect === 'RED'
                 ? 'bg-red-600 border-red-400 text-white shadow-[0_0_16px_rgba(239,68,68,0.4)]'
                 : 'bg-[#0B111A] border-red-500/40 text-red-300 hover:bg-red-500/15'
             }`}
           >
-            <span className="w-3.5 h-3.5 rounded-full bg-red-400 border border-white/40 shrink-0" />
-            <span>RED</span>
+            <span className="w-3 h-3 rounded-full bg-red-400 border border-white/40 shrink-0" />
+            <span className="whitespace-nowrap">RED (STOP)</span>
           </button>
 
           <button
@@ -94,14 +110,14 @@ export const SignalControlDesk: React.FC<SignalControlDeskProps> = ({
             disabled={!selectedSignal}
             onClick={() => selectedSignal && onSetSignalAspect(selectedSignal.id, 'YELLOW')}
             title="Caution aspect — authorize restricted speed movement along locked route"
-            className={`min-h-[48px] px-3 py-2.5 rounded-lg border font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            className={`min-h-[48px] px-2.5 py-2 rounded-lg border font-display font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
               selectedSignal?.aspect === 'YELLOW'
                 ? 'bg-amber-500 border-amber-300 text-slate-950 shadow-[0_0_16px_rgba(245,158,11,0.45)]'
                 : 'bg-[#0B111A] border-amber-500/40 text-amber-300 hover:bg-amber-500/15'
             }`}
           >
-            <span className="w-3.5 h-3.5 rounded-full bg-amber-300 border border-slate-900/30 shrink-0" />
-            <span>YELLOW</span>
+            <span className="w-3 h-3 rounded-full bg-amber-300 border border-slate-900/30 shrink-0" />
+            <span className="whitespace-nowrap">YELLOW</span>
           </button>
 
           <button
@@ -109,14 +125,14 @@ export const SignalControlDesk: React.FC<SignalControlDeskProps> = ({
             disabled={!selectedSignal}
             onClick={() => selectedSignal && onSetSignalAspect(selectedSignal.id, 'GREEN')}
             title="Proceed aspect — clear only when straight main route and block ahead are safe"
-            className={`min-h-[48px] px-3 py-2.5 rounded-lg border font-display font-bold text-xs sm:text-sm flex items-center justify-center gap-2 transition-all cursor-pointer ${
+            className={`min-h-[48px] px-2.5 py-2 rounded-lg border font-display font-bold text-xs flex items-center justify-center gap-1.5 transition-all cursor-pointer ${
               selectedSignal?.aspect === 'GREEN'
                 ? 'bg-emerald-500 border-emerald-300 text-slate-950 shadow-[0_0_16px_rgba(16,185,129,0.45)]'
                 : 'bg-[#0B111A] border-emerald-500/40 text-emerald-300 hover:bg-emerald-500/15'
             }`}
           >
-            <span className="w-3.5 h-3.5 rounded-full bg-emerald-400 border border-slate-900/30 shrink-0" />
-            <span>GREEN</span>
+            <span className="w-3 h-3 rounded-full bg-emerald-400 border border-slate-900/30 shrink-0" />
+            <span className="whitespace-nowrap">GREEN</span>
           </button>
         </div>
 
@@ -148,6 +164,38 @@ export const SignalControlDesk: React.FC<SignalControlDeskProps> = ({
           )}
         </div>
       </div>
+
+      {/* Collapsible Signal Decision History */}
+      {showHistory && (
+        <div className="border-t border-slate-800 pt-2.5 space-y-1.5 max-h-32 overflow-y-auto">
+          {state.signalHistory.length === 0 ? (
+            <div className="text-[11px] text-slate-500">
+              No manual signal commands recorded yet in this shift.
+            </div>
+          ) : (
+            state.signalHistory.map((h) => (
+              <div
+                key={h.id}
+                className="flex items-start justify-between gap-2 text-[11px] px-2.5 py-1.5 rounded bg-[#0B111A] border border-slate-800/80"
+              >
+                <div className="min-w-0">
+                  <span
+                    className={`font-mono font-semibold ${
+                      h.allowed ? 'text-emerald-400' : 'text-red-400'
+                    }`}
+                  >
+                    {h.signalName} → {h.requestedAspect} ({h.allowed ? 'OK' : 'BLOCKED'})
+                  </span>
+                  <span className="text-slate-400 ml-2">{h.reason}</span>
+                </div>
+                <span className="font-mono text-[10px] text-slate-500 tabular-nums shrink-0">
+                  {h.simTimeStr}
+                </span>
+              </div>
+            ))
+          )}
+        </div>
+      )}
     </section>
   );
 };

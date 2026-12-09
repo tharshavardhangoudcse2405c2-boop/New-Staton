@@ -47,6 +47,7 @@ function seg(
     occupiedByTrainId: null,
     lockedByRouteId: null,
     proposedByRouteId: null,
+    obstructed: false,
     nextSegmentIds: opts?.nextSegmentIds ?? [],
     prevSegmentIds: opts?.prevSegmentIds ?? [],
   };
@@ -301,6 +302,7 @@ function buildSingleLineCrossingYard(station: StationDefinition): BuiltYardGraph
       y: 112,
       side: 'TOP',
       occupiedByTrainId: null,
+      crowdLevel: 55,
     },
     {
       number: 2,
@@ -311,6 +313,7 @@ function buildSingleLineCrossingYard(station: StationDefinition): BuiltYardGraph
       y: 244,
       side: 'ISLAND',
       occupiedByTrainId: null,
+      crowdLevel: 50,
     },
     {
       number: 3,
@@ -321,6 +324,7 @@ function buildSingleLineCrossingYard(station: StationDefinition): BuiltYardGraph
       y: 446,
       side: 'BOTTOM',
       occupiedByTrainId: null,
+      crowdLevel: 50,
     },
   ];
 
@@ -774,6 +778,7 @@ function buildDoubleLineStationYard(station: StationDefinition): BuiltYardGraph 
             y: yPF5 - 32,
             side: 'TOP' as const,
             occupiedByTrainId: null,
+            crowdLevel: 38,
           },
         ]
       : []),
@@ -786,6 +791,7 @@ function buildDoubleLineStationYard(station: StationDefinition): BuiltYardGraph 
       y: yPF1 - 30,
       side: 'TOP',
       occupiedByTrainId: null,
+      crowdLevel: 54,
     },
     {
       number: 2,
@@ -796,6 +802,7 @@ function buildDoubleLineStationYard(station: StationDefinition): BuiltYardGraph 
       y: yPF2 - 28,
       side: 'ISLAND',
       occupiedByTrainId: null,
+      crowdLevel: 68,
     },
     {
       number: 3,
@@ -806,6 +813,7 @@ function buildDoubleLineStationYard(station: StationDefinition): BuiltYardGraph 
       y: yPF3 + 28,
       side: 'ISLAND',
       occupiedByTrainId: null,
+      crowdLevel: 62,
     },
     {
       number: 4,
@@ -816,6 +824,7 @@ function buildDoubleLineStationYard(station: StationDefinition): BuiltYardGraph 
       y: yPF4 + 30,
       side: 'BOTTOM',
       occupiedByTrainId: null,
+      crowdLevel: 44,
     },
     ...(hasPF6
       ? [
@@ -828,6 +837,7 @@ function buildDoubleLineStationYard(station: StationDefinition): BuiltYardGraph 
             y: yPF6 + 32,
             side: 'BOTTOM' as const,
             occupiedByTrainId: null,
+            crowdLevel: 32,
           },
         ]
       : []),

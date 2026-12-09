@@ -37,6 +37,12 @@ export function validateRouteForLocking(
     if (!seg) {
       return { safe: false, reason: `Track circuit ${segId} missing from interlocking table.` };
     }
+    if (seg.obstructed) {
+      return {
+        safe: false,
+        reason: `Route blocked: Track obstruction reported on ${seg.label}. Clear obstruction before locking.`,
+      };
+    }
     if (seg.occupiedByTrainId && seg.occupiedByTrainId !== proposal.trainId) {
       const blocker = state.trains.find((t) => t.id === seg.occupiedByTrainId);
       return {
@@ -50,6 +56,20 @@ export function validateRouteForLocking(
         reason: `Conflicting route active: ${seg.label} is already locked for another movement.`,
       };
     }
+  }
+
+  if (train.brokenDown) {
+    return {
+      safe: false,
+      reason: `Train ${train.number} has a locomotive mechanical breakdown. Dispatch fitters or clear breakdown before locking departure.`,
+    };
+  }
+
+  if (state.station.electrified && !state.ohePowerOk && !train.locoClass.startsWith('WDP')) {
+    return {
+      safe: false,
+      reason: `OHE 25kV power outage active: Electric loco ${train.locoClass} cannot move until traction power is restored.`,
+    };
   }
 
   for (const reqPt of proposal.requiredPoints) {
@@ -225,6 +245,19 @@ export function evaluateSignalChange(
   for (const segId of route.segmentIds) {
     const seg = state.segments.find((s) => s.id === segId);
     if (!seg) continue;
+    if (seg.obstructed) {
+      return {
+        allowed: false,
+        feedback: {
+          id: `fb-${Date.now()}`,
+          timestamp: timeStr,
+          allowed: false,
+          signalId,
+          requestedAspect: targetAspect,
+          reason: `Safety interlock prevented ${targetAspect}: Track obstruction on ${seg.label}.`,
+        },
+      };
+    }
     if (seg.occupiedByTrainId && seg.occupiedByTrainId !== route.trainId) {
       const occ = state.trains.find((t) => t.id === seg.occupiedByTrainId);
       return {
@@ -249,6 +282,23 @@ export function evaluateSignalChange(
           signalId,
           requestedAspect: targetAspect,
           reason: `Safety interlock prevented ${targetAspect}: Track circuit ${seg.label} lock conflict.`,
+        },
+      };
+    }
+  }
+
+  if (state.station.electrified && !state.ohePowerOk) {
+    const tr = state.trains.find((t) => t.id === route.trainId);
+    if (tr && !tr.locoClass.startsWith('WDP')) {
+      return {
+        allowed: false,
+        feedback: {
+          id: `fb-${Date.now()}`,
+          timestamp: timeStr,
+          allowed: false,
+          signalId,
+          requestedAspect: targetAspect,
+          reason: `Safety interlock prevented ${targetAspect}: 25kV OHE power disruption active for electric train ${tr.number}.`,
         },
       };
     }

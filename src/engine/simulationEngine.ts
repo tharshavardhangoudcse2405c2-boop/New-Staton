@@ -1,14 +1,17 @@
 import { INDIAN_TRAINS_CATALOG } from '../data/trains';
 import { buildStationYard } from './trackBuilder';
 import {
+  ActiveIncident,
   ActiveTrain,
   DifficultyLevel,
   OperationalEvent,
   RadioCharacter,
-  RouteProposal,
+  ScenarioDefinition,
   SignalAspect,
   SimulationState,
   StationDefinition,
+  TimeOfDay,
+  TimetableEntry,
   WeatherCondition,
 } from './types';
 import {
@@ -27,24 +30,69 @@ export interface SimTickSideEffect {
     platformName?: string;
     signalName?: string;
     signalAspect?: SignalAspect;
+    weather?: WeatherCondition;
     extraContext?: string;
   };
-  soundTrigger?: 'HORN' | 'CHIME' | 'POINT_LOCK' | 'ALERT';
+  announcementTrigger?: {
+    eventType: 'ARRIVING' | 'DELAYED' | 'DEPARTING' | 'PLATFORM_CHANGE' | 'EMERGENCY';
+    trainNumber: string;
+    trainName: string;
+    platformNumber?: number;
+    delayMinutes?: number;
+    origin?: string;
+    destination?: string;
+    extraContext?: string;
+  };
+  soundTrigger?: 'HORN' | 'CHIME' | 'POINT_LOCK' | 'ALERT' | 'BRAKE';
+}
+
+function getStartSecondsForTimeOfDay(tod: TimeOfDay): number {
+  switch (tod) {
+    case 'MORNING':
+      return 8 * 3600 + 30 * 60;
+    case 'AFTERNOON':
+      return 14 * 3600 + 15 * 60;
+    case 'EVENING':
+      return 18 * 3600 + 30 * 60;
+    case 'NIGHT':
+      return 23 * 3600 + 10 * 60;
+  }
 }
 
 export function createInitialSimulationState(
   station: StationDefinition,
   difficulty: DifficultyLevel,
   weather: WeatherCondition = 'CLEAR',
-  tutorialActive = false
+  tutorialActive = false,
+  timeOfDay: TimeOfDay = 'MORNING',
+  scenario: ScenarioDefinition | null = null
 ): SimulationState {
   const yard = buildStationYard(station);
-  const startSimTime = 9 * 3600 + 15 * 60; // 09:15:00 AM morning rush
+  const startSimTime = getStartSecondsForTimeOfDay(timeOfDay);
+
+  // Build simulated upcoming timetable entries for realism
+  const initialTimetable: TimetableEntry[] = INDIAN_TRAINS_CATALOG.slice(0, 6).map((tpl, idx) => ({
+    id: `TT-INIT-${tpl.number}`,
+    trainNumber: tpl.number,
+    trainName: tpl.name,
+    category: tpl.category,
+    direction: idx % 2 === 0 ? 'UP' : 'DOWN',
+    origin: tpl.origin,
+    destination: tpl.destination,
+    scheduledArrivalSec: startSimTime + (idx + 1) * 35,
+    scheduledDepartureSec: startSimTime + (idx + 1) * 35 + Math.max(18, tpl.defaultStopMinutes * 4),
+    platformNumber: null,
+    delayMinutes: scenario?.delayBiasMinutes ? (idx % 2 === 0 ? scenario.delayBiasMinutes : 0) : 0,
+    status: 'ON_TIME',
+    isSimulatedSchedule: true,
+  }));
 
   const state: SimulationState = {
     station,
+    scenario,
     difficulty,
     weather,
+    timeOfDay,
     simTimeSec: startSimTime,
     speedMultiplier: 1,
     paused: false,
@@ -53,7 +101,10 @@ export function createInitialSimulationState(
     signals: yard.signals,
     platforms: yard.platforms,
     trains: [],
+    timetable: initialTimetable,
     proposals: [],
+    incidents: [],
+    signalHistory: [],
     selectedTrainId: null,
     selectedSignalId: null,
     lastInterlockingFeedback: null,
@@ -62,8 +113,10 @@ export function createInitialSimulationState(
         id: `ev-init-${Date.now()}`,
         simTimeStr: formatSimTime(startSimTime),
         severity: 'INFO',
-        title: `Shift Commenced at ${station.name} (${station.code})`,
-        detail: `${station.zone} · ${station.platforms} Platforms · Difficulty: ${difficulty}. Monitor approaching trains, review AI routes, and control signals manually.`,
+        title: scenario
+          ? `Scenario Started: ${scenario.title}`
+          : `Shift Commenced at ${station.name} (${station.code})`,
+        detail: `${station.zone} · ${station.platforms} Platforms · ${difficulty} Mode. Review AI routes and control signals manually.`,
       },
     ],
     performance: {
@@ -74,22 +127,36 @@ export function createInitialSimulationState(
       safetyViolationsAttempted: 0,
       routesAccepted: 0,
       routesRejected: 0,
+      incidentsResolved: 0,
+      totalWaitingSec: 0,
     },
     tutorialActive,
     tutorialStep: tutorialActive ? 1 : 0,
-    nextTrainSpawnSec: startSimTime + 3,
-    nextFaultCheckSec: startSimTime + 95,
+    nextTrainSpawnSec: startSimTime + 4,
+    nextFaultCheckSec: startSimTime + (scenario?.id === 'emergency-ops' ? 35 : 75),
+    ohePowerOk: true,
   };
 
-  // Spawn an immediate first approaching train so the station feels alive immediately
   const firstSpawn = spawnTrainIntoState(state, 'UP', true);
   return firstSpawn.state;
 }
 
-function getSpawnIntervalSec(difficulty: DifficultyLevel, trafficPerHour: number): number {
-  const base = difficulty === 'BEGINNER' ? 42 : difficulty === 'STANDARD' ? 30 : 21;
+function getSpawnIntervalSec(
+  difficulty: DifficultyLevel,
+  trafficPerHour: number,
+  scenario: ScenarioDefinition | null
+): number {
+  const base =
+    difficulty === 'BEGINNER'
+      ? 40
+      : difficulty === 'INTERMEDIATE'
+      ? 31
+      : difficulty === 'ADVANCED'
+      ? 24
+      : 19;
   const densityAdjust = Math.max(-5, Math.min(8, 12 - trafficPerHour));
-  return Math.max(15, base + densityAdjust);
+  const mult = scenario ? 1 / Math.max(0.7, scenario.trafficMultiplier) : 1;
+  return Math.max(13, Math.round((base + densityAdjust) * mult));
 }
 
 export function spawnTrainIntoState(
@@ -98,11 +165,9 @@ export function spawnTrainIntoState(
   forcePassengerStop = false
 ): { state: SimulationState; spawnedTrain: ActiveTrain | null } {
   const isSingleLine =
-    state.station.layoutType === 'SINGLE_LINE_CROSSING' ||
-    state.station.platforms <= 3;
+    state.station.layoutType === 'SINGLE_LINE_CROSSING' || state.station.platforms <= 3;
 
-  const direction: 'UP' | 'DOWN' =
-    forcedDirection ?? (Math.random() < 0.52 ? 'UP' : 'DOWN');
+  const direction: 'UP' | 'DOWN' = forcedDirection ?? (Math.random() < 0.52 ? 'UP' : 'DOWN');
 
   const approachSegId = isSingleLine
     ? direction === 'UP'
@@ -113,15 +178,17 @@ export function spawnTrainIntoState(
     : 'DN_APP_OUTER';
 
   const approachSeg = state.segments.find((s) => s.id === approachSegId);
-  if (!approachSeg || approachSeg.occupiedByTrainId) {
+  if (!approachSeg || approachSeg.occupiedByTrainId || approachSeg.obstructed) {
     return { state, spawnedTrain: null };
   }
 
-  // Filter catalog sensibly so tutorial/first train is an iconic Express/Vande Bharat
   const activeNums = new Set(state.trains.map((t) => t.number));
   const pool = INDIAN_TRAINS_CATALOG.filter((t) => {
     if (activeNums.has(t.number)) return false;
     if (forcePassengerStop && t.category === 'FREIGHT') return false;
+    if (state.scenario?.freightBias && Math.random() < 0.55) {
+      return t.category === 'FREIGHT' || t.category === 'SUPERFAST' || t.category === 'VANDE_BHARAT';
+    }
     return true;
   });
 
@@ -131,15 +198,25 @@ export function spawnTrainIntoState(
       : pool[Math.floor(Math.random() * pool.length)]) || INDIAN_TRAINS_CATALOG[0];
 
   const isFreight = template.category === 'FREIGHT';
-  const requiresStop = forcePassengerStop ? true : isFreight ? Math.random() < 0.45 : true;
+  const requiresStop = forcePassengerStop ? true : isFreight ? Math.random() < 0.5 : true;
+  const baseDelay = state.scenario?.delayBiasMinutes ?? 0;
   const delayMin =
-    state.difficulty === 'BEGINNER' ? 0 : Math.random() < 0.35 ? Math.floor(Math.random() * 14) + 2 : 0;
+    state.difficulty === 'BEGINNER'
+      ? 0
+      : baseDelay > 0
+      ? Math.max(0, baseDelay + Math.floor(Math.random() * 6) - 2)
+      : Math.random() < 0.32
+      ? Math.floor(Math.random() * 12) + 2
+      : 0;
 
   const trainId = `TRN-${template.number}-${Math.floor(state.simTimeSec)}`;
   const startProgress = 0.08;
   const x = approachSeg.x1 + (approachSeg.x2 - approachSeg.x1) * startProgress;
   const y = approachSeg.y1 + (approachSeg.y2 - approachSeg.y1) * startProgress;
   const angleRad = Math.atan2(approachSeg.y2 - approachSeg.y1, approachSeg.x2 - approachSeg.x1);
+
+  const schedArr = state.simTimeSec + 25;
+  const schedDep = schedArr + (requiresStop ? Math.max(16, template.defaultStopMinutes * 4) : 12);
 
   const newTrain: ActiveTrain = {
     id: trainId,
@@ -152,11 +229,11 @@ export function spawnTrainIntoState(
     destination:
       direction === 'UP' ? state.station.downCorridor.split('/')[0].trim() : template.destination,
     maxSpeedKmh: template.maxSpeedKmh,
-    currentSpeedKmh: Math.min(75, template.maxSpeedKmh * 0.7),
+    currentSpeedKmh: Math.min(80, template.maxSpeedKmh * 0.72),
     lengthCoaches: template.lengthCoaches,
-    scheduledArrivalSec: state.simTimeSec + 28,
-    scheduledDepartureSec:
-      state.simTimeSec + 28 + (requiresStop ? Math.max(16, template.defaultStopMinutes * 5) : 12),
+    scheduledArrivalSec: schedArr,
+    estimatedArrivalSec: schedArr + delayMin * 60,
+    scheduledDepartureSec: schedDep,
     delayMinutes: delayMin,
     assignedPlatform: null,
     requiresStop,
@@ -165,10 +242,15 @@ export function spawnTrainIntoState(
     segmentProgress: startProgress,
     routeSegmentQueue: [],
     lockedRouteId: null,
-    dwellRemainingSec: requiresStop ? (state.tutorialActive ? 14 : 18 + template.defaultStopMinutes * 2) : 0,
+    dwellRemainingSec: requiresStop
+      ? state.tutorialActive
+        ? 14
+        : 16 + template.defaultStopMinutes * 2
+      : 0,
     guardReadyReported: false,
     approachReported: false,
     hornPlayed: false,
+    brokenDown: false,
     x,
     y,
     angleRad,
@@ -177,6 +259,28 @@ export function spawnTrainIntoState(
   const nextSegments = state.segments.map((s) =>
     s.id === approachSegId ? { ...s, occupiedByTrainId: trainId } : s
   );
+
+  // Upsert timetable entry
+  const existingTTIdx = state.timetable.findIndex((tt) => tt.trainNumber === newTrain.number);
+  const newTTEntry: TimetableEntry = {
+    id: `TT-${trainId}`,
+    trainNumber: newTrain.number,
+    trainName: newTrain.name,
+    category: newTrain.category,
+    direction: newTrain.direction,
+    origin: newTrain.origin,
+    destination: newTrain.destination,
+    scheduledArrivalSec: schedArr,
+    scheduledDepartureSec: schedDep,
+    platformNumber: null,
+    delayMinutes: delayMin,
+    status: delayMin > 3 ? 'DELAYED' : 'APPROACHING',
+    isSimulatedSchedule: true,
+  };
+  const nextTimetable =
+    existingTTIdx >= 0
+      ? state.timetable.map((tt, idx) => (idx === existingTTIdx ? newTTEntry : tt))
+      : [newTTEntry, ...state.timetable].slice(0, 14);
 
   const nextEvents: OperationalEvent[] = [
     {
@@ -195,11 +299,11 @@ export function spawnTrainIntoState(
     ...state,
     segments: nextSegments,
     trains: [...state.trains, newTrain],
+    timetable: nextTimetable,
     selectedTrainId: state.selectedTrainId ?? trainId,
     events: nextEvents,
   };
 
-  // AI immediately prepares a proposed route (NEVER activates it!)
   const proposal = generateRouteProposalForTrain(nextState, newTrain);
   if (proposal) {
     nextState = attachProposalToState(nextState, proposal);
@@ -210,7 +314,7 @@ export function spawnTrainIntoState(
 
 function attachProposalToState(
   state: SimulationState,
-  proposal: RouteProposal
+  proposal: NonNullable<ReturnType<typeof generateRouteProposalForTrain>>
 ): SimulationState {
   const nextSegments = state.segments.map((s) =>
     proposal.segmentIds.includes(s.id) ? { ...s, proposedByRouteId: proposal.id } : s
@@ -258,11 +362,18 @@ export function acceptRouteProposal(
   const nextTutorialStep =
     nextState.tutorialActive && nextState.tutorialStep <= 3 ? 4 : nextState.tutorialStep;
 
+  const nextTimetable = nextState.timetable.map((tt) =>
+    tt.trainNumber === proposal.trainNumber
+      ? { ...tt, platformNumber: proposal.targetPlatform ?? tt.platformNumber }
+      : tt
+  );
+
   return {
     ok: true,
-    message: `Route locked: ${proposal.summary}. Signal ${proposal.entrySignalId} is now unlocked for manual control.`,
+    message: `Route locked: ${proposal.summary}. Signal ${proposal.entrySignalId} unlocked for manual control.`,
     state: {
       ...nextState,
+      timetable: nextTimetable,
       tutorialStep: nextTutorialStep,
       events: [
         {
@@ -284,7 +395,7 @@ export function rejectRouteProposal(
 ): {
   state: SimulationState;
   rejectedSummary: string;
-  alternativeProposal: RouteProposal | null;
+  alternativeProposal: ReturnType<typeof generateRouteProposalForTrain>;
   explanation: string;
 } {
   const proposal = state.proposals.find((p) => p.id === proposalId && p.status === 'PROPOSED');
@@ -314,7 +425,7 @@ export function rejectRouteProposal(
     },
   };
 
-  let alternativeProposal: RouteProposal | null = null;
+  let alternativeProposal: ReturnType<typeof generateRouteProposalForTrain> = null;
   if (train) {
     const excluded = proposal.targetPlatform !== null ? [proposal.targetPlatform] : [];
     alternativeProposal = generateRouteProposalForTrain(nextState, train, excluded);
@@ -355,6 +466,17 @@ export function changeSignalAspect(
   targetAspect: SignalAspect
 ): { state: SimulationState; allowed: boolean; reason: string } {
   const { allowed, feedback } = evaluateSignalChange(state, signalId, targetAspect);
+  const sigObj = state.signals.find((s) => s.id === signalId);
+
+  const historyEntry = {
+    id: `sh-${Date.now()}-${Math.floor(Math.random() * 999)}`,
+    simTimeStr: formatSimTime(state.simTimeSec),
+    signalId,
+    signalName: sigObj?.name ?? signalId,
+    requestedAspect: targetAspect,
+    allowed,
+    reason: feedback.reason,
+  };
 
   if (!allowed) {
     return {
@@ -363,6 +485,7 @@ export function changeSignalAspect(
       state: {
         ...state,
         lastInterlockingFeedback: feedback,
+        signalHistory: [historyEntry, ...state.signalHistory].slice(0, 30),
         performance: {
           ...state.performance,
           safetyViolationsAttempted: state.performance.safetyViolationsAttempted + 1,
@@ -373,7 +496,7 @@ export function changeSignalAspect(
             id: `ev-il-${Date.now()}`,
             simTimeStr: formatSimTime(state.simTimeSec),
             severity: 'CRITICAL',
-            title: `Interlocking Blocked ${targetAspect} on ${signalId}`,
+            title: `Interlocking Blocked ${targetAspect} on ${sigObj?.name ?? signalId}`,
             detail: feedback.reason,
           },
           ...state.events.slice(0, 35),
@@ -392,8 +515,6 @@ export function changeSignalAspect(
     s.id === signalId ? { ...s, aspect: targetAspect } : s
   );
 
-  // If starter signal is cleared for a READY_FOR_DEPARTURE train, transition it to DEPARTING
-  const sigObj = state.signals.find((s) => s.id === signalId);
   const nextTrains = state.trains.map((t) => {
     if (
       sigObj?.lockedRouteId &&
@@ -421,14 +542,305 @@ export function changeSignalAspect(
       signals: nextSignals,
       trains: nextTrains,
       lastInterlockingFeedback: feedback,
+      signalHistory: [historyEntry, ...state.signalHistory].slice(0, 30),
       tutorialStep: nextTutorialStep,
     },
   };
 }
 
-/**
- * Advances the simulation by `dtRealSec` (already scaled by speedMultiplier).
- */
+export function resolveIncident(
+  state: SimulationState,
+  incidentId: string,
+  actionId: string
+): { state: SimulationState; message: string } {
+  const inc = state.incidents.find((i) => i.id === incidentId && !i.resolved);
+  if (!inc) return { state, message: 'Incident already resolved.' };
+  const action = inc.actions.find((a) => a.id === actionId);
+  if (!action) return { state, message: 'Unknown incident action.' };
+
+  let nextState: SimulationState = {
+    ...state,
+    incidents: state.incidents.map((i) =>
+      i.id === incidentId ? { ...i, resolved: true } : i
+    ),
+    performance: {
+      ...state.performance,
+      incidentsResolved: state.performance.incidentsResolved + 1,
+      score: state.performance.score + 20,
+    },
+  };
+
+  let msg = `${inc.title} resolved (+20 pts).`;
+
+  if (action.effectKind === 'REPAIR_SIGNAL') {
+    nextState = {
+      ...nextState,
+      signals: nextState.signals.map((s) =>
+        s.id === inc.affectedTargetId ? { ...s, greenAspectFault: false } : s
+      ),
+    };
+    msg = `S&T technician restored full 3-aspect lamp on ${inc.affectedLabel}.`;
+  } else if (action.effectKind === 'REPAIR_POINT') {
+    nextState = {
+      ...nextState,
+      points: nextState.points.map((p) =>
+        p.id === inc.affectedTargetId ? { ...p, faulted: false } : p
+      ),
+    };
+    msg = `Point machine ${inc.affectedLabel} repaired and verified for normal interlocking.`;
+  } else if (action.effectKind === 'CLEAR_OBSTRUCTION') {
+    nextState = {
+      ...nextState,
+      segments: nextState.segments.map((s) =>
+        s.id === inc.affectedTargetId ? { ...s, obstructed: false } : s
+      ),
+    };
+    msg = `Engineering crew cleared obstruction on ${inc.affectedLabel}. Track circuit clear.`;
+  } else if (action.effectKind === 'RESTART_TRAIN') {
+    nextState = {
+      ...nextState,
+      trains: nextState.trains.map((t) =>
+        t.id === inc.affectedTargetId ? { ...t, brokenDown: false } : t
+      ),
+    };
+    msg = `Locomotive fault rectified for ${inc.affectedLabel}. Ready for signal clearance.`;
+  } else if (action.effectKind === 'RESTORE_POWER') {
+    nextState = {
+      ...nextState,
+      ohePowerOk: true,
+    };
+    msg = '25kV OHE traction supply restored across all yard lines.';
+  } else if (action.effectKind === 'HOLD_AND_REROUTE') {
+    msg = `Holding traffic safely while rerouting around ${inc.affectedLabel}.`;
+  }
+
+  nextState = {
+    ...nextState,
+    events: [
+      {
+        id: `ev-inc-res-${Date.now()}`,
+        simTimeStr: formatSimTime(nextState.simTimeSec),
+        severity: 'INFO',
+        title: `Incident Resolved: ${inc.title}`,
+        detail: msg,
+      },
+      ...nextState.events.slice(0, 35),
+    ],
+  };
+
+  return { state: nextState, message: msg };
+}
+
+function triggerDynamicIncident(state: SimulationState): {
+  state: SimulationState;
+  incident: ActiveIncident | null;
+} {
+  const activeCount = state.incidents.filter((i) => !i.resolved).length;
+  if (activeCount >= 2) return { state, incident: null };
+
+  const roll = Math.random();
+  const simTimeStr = formatSimTime(state.simTimeSec);
+
+  if (roll < 0.28) {
+    const healthySig = state.signals.find((s) => !s.greenAspectFault && s.aspect === 'RED');
+    if (healthySig) {
+      const inc: ActiveIncident = {
+        id: `INC-SIG-${Math.floor(state.simTimeSec)}`,
+        type: 'SIGNAL_FAILURE',
+        title: `Signal Lamp Fault (${healthySig.name})`,
+        description: `GREEN aspect filament failed on ${healthySig.name}.`,
+        aiAdvice:
+          'You may still route trains using YELLOW (Caution) or dispatch S&T crew to restore GREEN.',
+        affectedTargetId: healthySig.id,
+        affectedLabel: healthySig.name,
+        createdAtSimSec: state.simTimeSec,
+        resolved: false,
+        actions: [
+          { id: 'repair', label: 'Dispatch S&T Repair Crew', effectKind: 'REPAIR_SIGNAL' },
+          { id: 'caution', label: 'Operate via Yellow Caution', effectKind: 'HOLD_AND_REROUTE' },
+        ],
+      };
+      return {
+        incident: inc,
+        state: {
+          ...state,
+          signals: state.signals.map((s) =>
+            s.id === healthySig.id ? { ...s, greenAspectFault: true } : s
+          ),
+          incidents: [inc, ...state.incidents],
+          events: [
+            {
+              id: `ev-${inc.id}`,
+              simTimeStr,
+              severity: 'WARNING',
+              title: inc.title,
+              detail: inc.description,
+            },
+            ...state.events.slice(0, 35),
+          ],
+        },
+      };
+    }
+  } else if (roll < 0.52) {
+    const freePoint = state.points.find((p) => !p.faulted && !p.locked);
+    if (freePoint) {
+      const inc: ActiveIncident = {
+        id: `INC-PT-${Math.floor(state.simTimeSec)}`,
+        type: 'POINT_FAILURE',
+        title: `Point Machine Fault (${freePoint.id})`,
+        description: `${freePoint.name} failed to return Normal/Reverse detection.`,
+        aiAdvice:
+          'Routes requiring this point are locked out by safety interlocking. Dispatch technician or use an alternate platform.',
+        affectedTargetId: freePoint.id,
+        affectedLabel: freePoint.name,
+        createdAtSimSec: state.simTimeSec,
+        resolved: false,
+        actions: [
+          { id: 'repair-pt', label: 'Send Point Technician', effectKind: 'REPAIR_POINT' },
+          { id: 'reroute', label: 'Reroute via Alternate Track', effectKind: 'HOLD_AND_REROUTE' },
+        ],
+      };
+      return {
+        incident: inc,
+        state: {
+          ...state,
+          points: state.points.map((p) =>
+            p.id === freePoint.id ? { ...p, faulted: true } : p
+          ),
+          incidents: [inc, ...state.incidents],
+          events: [
+            {
+              id: `ev-${inc.id}`,
+              simTimeStr,
+              severity: 'CRITICAL',
+              title: inc.title,
+              detail: inc.description,
+            },
+            ...state.events.slice(0, 35),
+          ],
+        },
+      };
+    }
+  } else if (roll < 0.74) {
+    const freeLoop = state.segments.find(
+      (s) => s.isPlatformTrack && s.isLoopLine && !s.occupiedByTrainId && !s.lockedByRouteId && !s.obstructed
+    );
+    if (freeLoop) {
+      const inc: ActiveIncident = {
+        id: `INC-OBS-${Math.floor(state.simTimeSec)}`,
+        type: 'TRACK_OBSTRUCTION',
+        title: `Temporary Track Closure (${freeLoop.label})`,
+        description: `P-Way maintenance team reported track obstruction on ${freeLoop.label}.`,
+        aiAdvice:
+          'Interlocking will block any routes onto this track until Engineering clears the line.',
+        affectedTargetId: freeLoop.id,
+        affectedLabel: freeLoop.label,
+        createdAtSimSec: state.simTimeSec,
+        resolved: false,
+        actions: [
+          { id: 'clear-obs', label: 'Clear Track Obstruction', effectKind: 'CLEAR_OBSTRUCTION' },
+        ],
+      };
+      return {
+        incident: inc,
+        state: {
+          ...state,
+          segments: state.segments.map((s) =>
+            s.id === freeLoop.id ? { ...s, obstructed: true, proposedByRouteId: null } : s
+          ),
+          incidents: [inc, ...state.incidents],
+          events: [
+            {
+              id: `ev-${inc.id}`,
+              simTimeStr,
+              severity: 'CRITICAL',
+              title: inc.title,
+              detail: inc.description,
+            },
+            ...state.events.slice(0, 35),
+          ],
+        },
+      };
+    }
+  } else if (roll < 0.88) {
+    const stoppedTrain = state.trains.find(
+      (t) => t.status === 'STOPPED_AT_PLATFORM' && !t.brokenDown
+    );
+    if (stoppedTrain) {
+      const inc: ActiveIncident = {
+        id: `INC-BRK-${Math.floor(state.simTimeSec)}`,
+        type: 'TRAIN_BREAKDOWN',
+        title: `Loco Brake Binding (${stoppedTrain.number})`,
+        description: `Train ${stoppedTrain.number} ${stoppedTrain.name} reported traction brake fault at PF-${stoppedTrain.assignedPlatform ?? 1}.`,
+        aiAdvice:
+          'Departure interlocking is held until Carriage & Wagon fitters release the brake cylinder.',
+        affectedTargetId: stoppedTrain.id,
+        affectedLabel: `Train ${stoppedTrain.number}`,
+        createdAtSimSec: state.simTimeSec,
+        resolved: false,
+        actions: [
+          { id: 'fix-train', label: 'Dispatch C&W Fitters', effectKind: 'RESTART_TRAIN' },
+        ],
+      };
+      return {
+        incident: inc,
+        state: {
+          ...state,
+          trains: state.trains.map((t) =>
+            t.id === stoppedTrain.id ? { ...t, brokenDown: true } : t
+          ),
+          incidents: [inc, ...state.incidents],
+          events: [
+            {
+              id: `ev-${inc.id}`,
+              simTimeStr,
+              severity: 'WARNING',
+              title: inc.title,
+              detail: inc.description,
+            },
+            ...state.events.slice(0, 35),
+          ],
+        },
+      };
+    }
+  } else if (state.station.electrified && state.ohePowerOk) {
+    const inc: ActiveIncident = {
+      id: `INC-PWR-${Math.floor(state.simTimeSec)}`,
+      type: 'POWER_DISRUPTION',
+      title: '25kV OHE Traction Power Tripping',
+      description: 'Sub-station feeder tripped; electric locomotives held at RED until restored.',
+      aiAdvice: 'Switch to backup traction feeder immediately to resume electric train movements.',
+      affectedTargetId: 'OHE_YARD',
+      affectedLabel: '25kV Yard OHE',
+      createdAtSimSec: state.simTimeSec,
+      resolved: false,
+      actions: [
+        { id: 'restore-ohe', label: 'Restore Backup OHE Feeder', effectKind: 'RESTORE_POWER' },
+      ],
+    };
+    return {
+      incident: inc,
+      state: {
+        ...state,
+        ohePowerOk: false,
+        incidents: [inc, ...state.incidents],
+        events: [
+          {
+            id: `ev-${inc.id}`,
+            simTimeStr,
+            severity: 'CRITICAL',
+            title: inc.title,
+            detail: inc.description,
+          },
+          ...state.events.slice(0, 35),
+        ],
+      },
+    };
+  }
+
+  return { state, incident: null };
+}
+
 export function stepSimulation(
   prevState: SimulationState,
   dtSec: number
@@ -443,14 +855,25 @@ export function stepSimulation(
   };
   const effects: SimTickSideEffect[] = [];
 
-  // 1. Weather speed factor
   const weatherFactor =
-    state.weather === 'CLEAR' ? 1.0 : state.weather === 'MONSOON_RAIN' ? 0.8 : 0.65;
+    state.weather === 'CLEAR'
+      ? 1.0
+      : state.weather === 'RAIN'
+      ? 0.85
+      : state.weather === 'HEAVY_RAIN'
+      ? 0.72
+      : 0.6;
 
-  // 2. Periodically spawn new trains
+  // Spawn trains
   if (state.simTimeSec >= state.nextTrainSpawnSec) {
     const maxConcurrent =
-      state.difficulty === 'BEGINNER' ? 3 : state.difficulty === 'STANDARD' ? 4 : 6;
+      state.difficulty === 'BEGINNER'
+        ? 3
+        : state.difficulty === 'INTERMEDIATE'
+        ? 4
+        : state.difficulty === 'ADVANCED'
+        ? 5
+        : 6;
     if (state.trains.length < maxConcurrent) {
       const { state: afterSpawn, spawnedTrain } = spawnTrainIntoState(state);
       state = afterSpawn;
@@ -464,7 +887,18 @@ export function stepSimulation(
             trainName: spawnedTrain.name,
             weather: state.weather,
             extraContext: `Approaching from ${spawnedTrain.origin} in ${spawnedTrain.direction} direction`,
-          } as SimTickSideEffect['radioTrigger'],
+          },
+          announcementTrigger:
+            spawnedTrain.category !== 'FREIGHT'
+              ? {
+                  eventType: spawnedTrain.delayMinutes > 4 ? 'DELAYED' : 'ARRIVING',
+                  trainNumber: spawnedTrain.number,
+                  trainName: spawnedTrain.name,
+                  delayMinutes: spawnedTrain.delayMinutes,
+                  origin: spawnedTrain.origin,
+                  destination: spawnedTrain.destination,
+                }
+              : undefined,
         });
       }
     }
@@ -472,80 +906,56 @@ export function stepSimulation(
       ...state,
       nextTrainSpawnSec:
         state.simTimeSec +
-        getSpawnIntervalSec(state.difficulty, state.station.trafficPerHour),
+        getSpawnIntervalSec(state.difficulty, state.station.trafficPerHour, state.scenario),
     };
   }
 
-  // 3. Dynamic operational disruptions (Signal green bulb fault / delayed train notice)
+  // Dynamic incidents
   if (state.simTimeSec >= state.nextFaultCheckSec && !state.tutorialActive) {
-    const faultChance =
-      state.difficulty === 'BEGINNER' ? 0.15 : state.difficulty === 'STANDARD' ? 0.3 : 0.45;
-    if (Math.random() < faultChance) {
-      const healthySignals = state.signals.filter((s) => !s.greenAspectFault && s.aspect === 'RED');
-      if (healthySignals.length > 0) {
-        const targetSig = healthySignals[Math.floor(Math.random() * healthySignals.length)];
-        state = {
-          ...state,
-          signals: state.signals.map((s) =>
-            s.id === targetSig.id ? { ...s, greenAspectFault: true } : s
-          ),
-          events: [
-            {
-              id: `ev-fault-${Math.floor(state.simTimeSec)}`,
-              simTimeStr: formatSimTime(state.simTimeSec),
-              severity: 'WARNING',
-              title: `Signal Lamp Fault on ${targetSig.name}`,
-              detail:
-                'GREEN aspect lamp fused. Only RED or YELLOW (Caution) can be cleared until Signal & Telecom crew replaces lamp.',
-            },
-            ...state.events.slice(0, 35),
-          ],
-        };
+    const baseRate =
+      state.difficulty === 'BEGINNER'
+        ? 0.12
+        : state.difficulty === 'INTERMEDIATE'
+        ? 0.26
+        : state.difficulty === 'ADVANCED'
+        ? 0.4
+        : 0.55;
+    const rate = state.scenario ? state.scenario.incidentRate : baseRate;
+    if (Math.random() < rate) {
+      const { state: afterInc, incident } = triggerDynamicIncident(state);
+      state = afterInc;
+      if (incident) {
         effects.push({
           soundTrigger: 'ALERT',
           radioTrigger: {
             speaker: 'STATION_MASTER',
             eventType: 'SIGNAL_FAULT',
-            signalName: targetSig.name,
-            extraContext: 'Green lamp fused; instruct crews to operate on Yellow Caution aspect.',
+            signalName: incident.affectedLabel,
+            extraContext: incident.description,
+          },
+          announcementTrigger: {
+            eventType: 'EMERGENCY',
+            trainNumber: '',
+            trainName: incident.title,
+            extraContext: incident.description,
           },
         });
-      }
-    } else {
-      // Auto-repair any existing signal fault so station recovers naturally
-      const faulted = state.signals.find((s) => s.greenAspectFault);
-      if (faulted) {
-        state = {
-          ...state,
-          signals: state.signals.map((s) =>
-            s.id === faulted.id ? { ...s, greenAspectFault: false } : s
-          ),
-          events: [
-            {
-              id: `ev-rep-${Math.floor(state.simTimeSec)}`,
-              simTimeStr: formatSimTime(state.simTimeSec),
-              severity: 'INFO',
-              title: `${faulted.name} Lamp Restored`,
-              detail: 'S&T technician replaced fused GREEN aspect lamp. Full 3-aspect operation resumed.',
-            },
-            ...state.events.slice(0, 35),
-          ],
-        };
       }
     }
     state = {
       ...state,
-      nextFaultCheckSec: state.simTimeSec + 75,
+      nextFaultCheckSec: state.simTimeSec + 68,
     };
   }
 
-  // 4. Generate proposals for any waiting train that doesn't currently have a PROPOSED or ACCEPTED route
+  // Generate AI route proposals for waiting trains
   for (const train of state.trains) {
     if (
       (train.status === 'APPROACHING' ||
         train.status === 'WAITING_ROUTE' ||
         train.status === 'READY_FOR_DEPARTURE') &&
-      !train.lockedRouteId
+      !train.lockedRouteId &&
+      !train.brokenDown
     ) {
       const hasPending = state.proposals.some(
         (p) => p.trainId === train.id && p.status === 'PROPOSED'
@@ -559,42 +969,40 @@ export function stepSimulation(
     }
   }
 
-  // 5. Update every active train
+  // Update trains
   const updatedTrains: ActiveTrain[] = [];
   let segments = [...state.segments];
   let signals = [...state.signals];
   let points = [...state.points];
   let platforms = [...state.platforms];
+  let timetable = [...state.timetable];
   let perf = { ...state.performance };
   const newEvents: OperationalEvent[] = [];
   let tutorialStep = state.tutorialStep;
 
   for (const t of state.trains) {
-    let train = { ...t };
+    const train = { ...t };
     const currentSeg = segments.find((s) => s.id === train.currentSegmentId);
     if (!currentSeg) continue;
 
-    // Initial radio report if missed at spawn
-    if (!train.approachReported && train.segmentProgress > 0.2) {
-      train.approachReported = true;
-      if (effects.length === 0) {
-        effects.push({
-          radioTrigger: {
-            speaker: 'LOCO_PILOT',
-            eventType: 'TRAIN_APPROACHING',
-            trainNumber: train.number,
-            trainName: train.name,
-            extraContext: `Approaching outer Home signal in ${train.direction} direction.`,
-          },
-        });
-      }
+    if (
+      train.status === 'WAITING_ROUTE' ||
+      train.status === 'WAITING_SIGNAL' ||
+      train.status === 'APPROACHING'
+    ) {
+      perf.totalWaitingSec += dtSec;
     }
 
-    // Check if train is dwelling at a platform
+    if (!train.approachReported && train.segmentProgress > 0.2) {
+      train.approachReported = true;
+    }
+
     if (train.status === 'STOPPED_AT_PLATFORM') {
       train.currentSpeedKmh = 0;
-      train.dwellRemainingSec = Math.max(0, train.dwellRemainingSec - dtSec);
-      if (train.dwellRemainingSec <= 0) {
+      if (!train.brokenDown) {
+        train.dwellRemainingSec = Math.max(0, train.dwellRemainingSec - dtSec);
+      }
+      if (train.dwellRemainingSec <= 0 && !train.brokenDown) {
         train.status = 'READY_FOR_DEPARTURE';
         if (!train.guardReadyReported) {
           train.guardReadyReported = true;
@@ -610,13 +1018,24 @@ export function stepSimulation(
               trainName: train.name,
               platformName: `Platform ${train.assignedPlatform ?? ''}`,
             },
+            announcementTrigger:
+              train.category !== 'FREIGHT'
+                ? {
+                    eventType: 'DEPARTING',
+                    trainNumber: train.number,
+                    trainName: train.name,
+                    platformNumber: train.assignedPlatform ?? undefined,
+                    destination: train.destination,
+                  }
+                : undefined,
           });
           newEvents.push({
             id: `ev-dep-req-${train.id}`,
             simTimeStr: formatSimTime(state.simTimeSec),
             severity: 'INFO',
             title: `Train ${train.number} Ready for Departure (PF-${train.assignedPlatform})`,
-            detail: 'Train Guard confirmed all-right signal. Accept AI starter route and clear Starter Signal.',
+            detail:
+              'Train Guard confirmed all-right signal. Accept AI starter route and clear Starter Signal.',
           });
         }
       }
@@ -624,27 +1043,25 @@ export function stepSimulation(
       continue;
     }
 
-    // Determine signal protecting exit of current segment
     const exitSignal = signals.find(
       (s) => s.segmentId === currentSeg.id && s.direction === train.direction
     );
 
-    // Check if train must stop at platform center inside currentSeg
     const isStoppingOnThisPlatform =
       currentSeg.isPlatformTrack &&
       train.requiresStop &&
       train.assignedPlatform === currentSeg.platformNumber &&
       train.status === 'ENTERING_STATION';
 
-    // Determine authorized speed
     let targetSpeedKmh = Math.min(train.maxSpeedKmh, currentSeg.speedLimitKmh) * weatherFactor;
 
-    if (isStoppingOnThisPlatform) {
+    if (state.station.electrified && !state.ohePowerOk && !train.locoClass.startsWith('WDP')) {
+      targetSpeedKmh = 0;
+    } else if (isStoppingOnThisPlatform) {
       if (train.segmentProgress >= 0.62) {
         train.segmentProgress = 0.62;
         train.currentSpeedKmh = 0;
         train.status = 'STOPPED_AT_PLATFORM';
-        // Release approach locks behind train
         if (train.lockedRouteId) {
           const oldRouteId = train.lockedRouteId;
           segments = segments.map((s) =>
@@ -663,8 +1080,17 @@ export function stepSimulation(
         }
         platforms = platforms.map((pf) =>
           pf.number === currentSeg.platformNumber
-            ? { ...pf, occupiedByTrainId: train.id }
+            ? { ...pf, occupiedByTrainId: train.id, crowdLevel: Math.min(95, pf.crowdLevel + 18) }
             : pf
+        );
+        timetable = timetable.map((tt) =>
+          tt.trainNumber === train.number
+            ? {
+                ...tt,
+                platformNumber: currentSeg.platformNumber ?? tt.platformNumber,
+                status: 'ARRIVED',
+              }
+            : tt
         );
         newEvents.push({
           id: `ev-arrived-${train.id}`,
@@ -675,8 +1101,7 @@ export function stepSimulation(
         });
         updatedTrains.push(train);
         continue;
-      } else if (train.segmentProgress > 0.28) {
-        // Gentle braking curve into platform
+      } else if (train.segmentProgress > 0.25) {
         targetSpeedKmh = Math.min(targetSpeedKmh, 28);
       }
     } else if (exitSignal) {
@@ -688,11 +1113,16 @@ export function stepSimulation(
           if (train.status === 'APPROACHING') {
             train.status = train.lockedRouteId ? 'WAITING_SIGNAL' : 'WAITING_ROUTE';
           }
+          timetable = timetable.map((tt) =>
+            tt.trainNumber === train.number && tt.status !== 'ARRIVED'
+              ? { ...tt, status: 'WAITING' }
+              : tt
+          );
         } else if (train.segmentProgress > 0.45) {
           targetSpeedKmh = Math.min(targetSpeedKmh, 25);
         }
       } else if (exitSignal.aspect === 'YELLOW') {
-        targetSpeedKmh = Math.min(targetSpeedKmh, 42);
+        targetSpeedKmh = Math.min(targetSpeedKmh, 44);
       }
     } else if (
       train.routeSegmentQueue.length === 0 &&
@@ -701,7 +1131,6 @@ export function stepSimulation(
       !currentSeg.id.includes('BLK_E_OUTER') &&
       !currentSeg.id.includes('BLK_W_OUTER')
     ) {
-      // No route beyond current segment
       if (train.segmentProgress >= 0.85) {
         train.segmentProgress = 0.85;
         targetSpeedKmh = 0;
@@ -709,7 +1138,6 @@ export function stepSimulation(
       }
     }
 
-    // Play loco horn once when cleared past RED
     if (
       !train.hornPlayed &&
       exitSignal &&
@@ -720,27 +1148,20 @@ export function stepSimulation(
       effects.push({ soundTrigger: 'HORN' });
     }
 
-    // Smooth acceleration / deceleration
-    const accelRate = 28; // km/h per sim second
+    const accelRate = 30;
     if (train.currentSpeedKmh < targetSpeedKmh) {
       train.currentSpeedKmh = Math.min(targetSpeedKmh, train.currentSpeedKmh + accelRate * dtSec);
     } else if (train.currentSpeedKmh > targetSpeedKmh) {
-      train.currentSpeedKmh = Math.max(targetSpeedKmh, train.currentSpeedKmh - accelRate * 1.4 * dtSec);
+      train.currentSpeedKmh = Math.max(targetSpeedKmh, train.currentSpeedKmh - accelRate * 1.45 * dtSec);
     }
 
-    // Advance along segment (scale km/h to segment progress cleanly for satisfying visual pacing)
     const segLenPx = Math.hypot(currentSeg.x2 - currentSeg.x1, currentSeg.y2 - currentSeg.y1);
-    const speedPxPerSec = (train.currentSpeedKmh * 0.58 * 200) / Math.max(100, segLenPx);
-    const deltaProg = (speedPxPerSec * dtSec) / Math.max(1, segLenPx / 100);
-    // Normalized readable visual speed: ~6 seconds per 190px block at 100 km/h
-    const normalizedStep = ((train.currentSpeedKmh / 100) * 32 * dtSec) / Math.max(80, segLenPx);
-    train.segmentProgress += Math.max(0, normalizedStep || deltaProg * 0.01);
+    const normalizedStep = ((train.currentSpeedKmh / 100) * 42 * dtSec) / Math.max(80, segLenPx);
+    train.segmentProgress += Math.max(0, normalizedStep);
 
-    // Transition to next segment in routeSegmentQueue
     if (train.segmentProgress >= 1.0) {
       const nextSegId = train.routeSegmentQueue.shift();
       if (nextSegId) {
-        // Release previous segment & reset exit signal behind train to RED
         segments = segments.map((s) => {
           if (s.id === currentSeg.id) {
             return { ...s, occupiedByTrainId: null, lockedByRouteId: null };
@@ -753,19 +1174,16 @@ export function stepSimulation(
 
         platforms = platforms.map((pf) =>
           pf.occupiedByTrainId === train.id && nextSegId !== pf.segmentId
-            ? { ...pf, occupiedByTrainId: null }
+            ? { ...pf, occupiedByTrainId: null, crowdLevel: Math.max(20, pf.crowdLevel - 28) }
             : pf
         );
 
         if (exitSignal && exitSignal.aspect !== 'RED') {
           signals = signals.map((s) =>
-            s.id === exitSignal.id
-              ? { ...s, aspect: 'RED', lockedRouteId: null }
-              : s
+            s.id === exitSignal.id ? { ...s, aspect: 'RED', lockedRouteId: null } : s
           );
         }
 
-        // Unlock points belonging to passed segment if not needed anymore
         if (train.lockedRouteId) {
           const stillNeedsPoints = train.routeSegmentQueue.length > 1;
           if (!stillNeedsPoints) {
@@ -788,7 +1206,6 @@ export function stepSimulation(
           train.status = 'DEPARTING';
         }
       } else {
-        // Train has exited the outer departure block!
         const isDepartureComplete =
           train.status === 'DEPARTING' || train.status === 'THROUGH_PASS';
 
@@ -811,8 +1228,12 @@ export function stepSimulation(
           else perf.delayedCount += 1;
           perf.score += onTime ? 25 : 15;
 
+          timetable = timetable.map((tt) =>
+            tt.trainNumber === train.number ? { ...tt, status: 'DEPARTED' } : tt
+          );
+
           if (state.tutorialActive && tutorialStep >= 6) {
-            tutorialStep = 8; // Completed tutorial!
+            tutorialStep = 8;
           }
 
           newEvents.push({
@@ -831,7 +1252,7 @@ export function stepSimulation(
               trainName: train.name,
             },
           });
-          continue; // Remove cleared train from active list
+          continue;
         } else {
           train.segmentProgress = 0.92;
           train.currentSpeedKmh = 0;
@@ -839,7 +1260,6 @@ export function stepSimulation(
       }
     }
 
-    // Recompute x, y, angle on active segment
     const activeSeg = segments.find((s) => s.id === train.currentSegmentId) ?? currentSeg;
     train.x = activeSeg.x1 + (activeSeg.x2 - activeSeg.x1) * train.segmentProgress;
     train.y = activeSeg.y1 + (activeSeg.y2 - activeSeg.y1) * train.segmentProgress;
@@ -857,6 +1277,7 @@ export function stepSimulation(
       points,
       platforms,
       trains: updatedTrains,
+      timetable,
       performance: perf,
       tutorialStep,
       events: [...newEvents, ...state.events].slice(0, 40),

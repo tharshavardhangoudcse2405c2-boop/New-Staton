@@ -16,6 +16,20 @@ export interface RadioDispatchInput {
   extraContext?: string;
 }
 
+export interface AnnouncementDispatchInput {
+  eventType: 'ARRIVING' | 'DELAYED' | 'DEPARTING' | 'PLATFORM_CHANGE' | 'EMERGENCY';
+  stationName: string;
+  stationCode: string;
+  simTimeStr: string;
+  trainNumber: string;
+  trainName: string;
+  platformNumber?: number;
+  delayMinutes?: number;
+  origin?: string;
+  destination?: string;
+  extraContext?: string;
+}
+
 const CHARACTER_LABELS: Record<RadioCharacter, string> = {
   STATION_MASTER: 'Station Master AI',
   LOCO_PILOT: 'Loco Pilot AI',
@@ -66,8 +80,8 @@ function buildFallbackDialogue(input: RadioDispatchInput): {
       };
     case 'SIGNAL_FAULT':
       return {
-        englishText: `Attention Loco Pilots, ${sig} green lamp has failed. Expect YELLOW caution aspect only.`,
-        hindiSpeechText: `सभी लोको पायलट ध्यान दें, ${sig} का हरा बल्ब खराब है। केवल पीले कॉशन सिग्नल का पालन करें।`,
+        englishText: `Attention staff, ${sig} incident reported: ${input.extraContext ?? 'Operate with caution.'}`,
+        hindiSpeechText: `सभी रेल कर्मचारी ध्यान दें, ${sig} पर तकनीकी सूचना प्राप्त हुई है। कृपया सावधानी से संचालन करें।`,
       };
     case 'SAFETY_BLOCKED':
       return {
@@ -82,9 +96,48 @@ function buildFallbackDialogue(input: RadioDispatchInput): {
   }
 }
 
+function buildAnnouncementText(input: AnnouncementDispatchInput): {
+  englishText: string;
+  hindiSpeechText: string;
+} {
+  const pf = input.platformNumber ? `Platform number ${input.platformNumber}` : 'the main platform';
+  const pfHindi = input.platformNumber ? `प्लेटफॉर्म क्रमांक ${input.platformNumber}` : 'मुख्य प्लेटफॉर्म';
+
+  switch (input.eventType) {
+    case 'ARRIVING':
+      return {
+        englishText: `Attention passengers: Train ${input.trainNumber} ${input.trainName} from ${input.origin ?? 'Origin'} to ${input.destination ?? 'Destination'} is arriving shortly at ${input.stationName}.`,
+        hindiSpeechText: `यात्रीगण कृपया ध्यान दें, गाड़ी संख्या ${input.trainNumber} ${input.trainName} कुछ ही समय में ${input.stationName} स्टेशन पर आ रही है।`,
+      };
+    case 'DELAYED':
+      return {
+        englishText: `Attention passengers: Train ${input.trainNumber} ${input.trainName} is running late by approximately ${input.delayMinutes ?? 10} minutes. We regret the inconvenience.`,
+        hindiSpeechText: `यात्रीगण कृपया ध्यान दें, गाड़ी संख्या ${input.trainNumber} ${input.trainName} अपने निर्धारित समय से लगभग ${input.delayMinutes ?? 10} मिनट देरी से चल रही है। असुविधा के लिए खेद है।`,
+      };
+    case 'DEPARTING':
+      return {
+        englishText: `Attention passengers: Train ${input.trainNumber} ${input.trainName} standing on ${pf} is ready for departure toward ${input.destination ?? 'its destination'}.`,
+        hindiSpeechText: `यात्रीगण कृपया ध्यान दें, ${pfHindi} पर खड़ी गाड़ी संख्या ${input.trainNumber} ${input.trainName} अपने गंतव्य के लिए प्रस्थान करने को तैयार है।`,
+      };
+    case 'PLATFORM_CHANGE':
+      return {
+        englishText: `Attention passengers: Train ${input.trainNumber} ${input.trainName} has been assigned to ${pf}. Please proceed safely via the foot overbridge.`,
+        hindiSpeechText: `यात्रीगण कृपया ध्यान दें, गाड़ी संख्या ${input.trainNumber} ${input.trainName} ${pfHindi} पर आएगी। कृपया फुट ओवरब्रिज का उपयोग करें।`,
+      };
+    case 'EMERGENCY':
+      return {
+        englishText: `Station Announcement: Operational advisory for ${input.trainName}. Please follow platform staff instructions.`,
+        hindiSpeechText: `यात्रीगण कृपया ध्यान दें, स्टेशन संचालन सूचना: कृपया प्लेटफॉर्म पर रेल कर्मचारियों के निर्देशों का पालन करें।`,
+      };
+  }
+}
+
 class WalkieTalkieCommsManager {
   private radioEnabled = true;
-  private volume = 0.8;
+  private announcementsEnabled = true;
+  private preferOfflineVoice = false;
+  private radioVolume = 0.8;
+  private announcementVolume = 0.7;
   private queue: Array<{
     msg: RadioMessage;
     onPlayState: (id: string, playing: boolean) => void;
@@ -96,16 +149,28 @@ class WalkieTalkieCommsManager {
 
   public setRadioEnabled(enabled: boolean) {
     this.radioEnabled = enabled;
-    if (!enabled) {
+    if (!enabled && !this.announcementsEnabled) {
       this.stopCurrentPlayback();
     }
   }
 
+  public setAnnouncementsEnabled(enabled: boolean) {
+    this.announcementsEnabled = enabled;
+  }
+
+  public setPreferOfflineVoice(prefer: boolean) {
+    this.preferOfflineVoice = prefer;
+  }
+
   public setVolume(vol: number) {
-    this.volume = Math.max(0, Math.min(1, vol));
+    this.radioVolume = Math.max(0, Math.min(1, vol));
     if (this.currentAudio) {
-      this.currentAudio.volume = this.volume;
+      this.currentAudio.volume = this.radioVolume;
     }
+  }
+
+  public setAnnouncementVolume(vol: number) {
+    this.announcementVolume = Math.max(0, Math.min(1, vol));
   }
 
   public stopCurrentPlayback() {
@@ -125,8 +190,7 @@ class WalkieTalkieCommsManager {
     onMessageCreated: (msg: RadioMessage) => void,
     onPlayState: (id: string, playing: boolean) => void
   ) {
-    // Deduplicate bursts within 2.5 seconds for identical train+event
-    const key = `${input.eventType}:${input.trainNumber ?? ''}:${input.signalName ?? ''}`;
+    const key = `RAD:${input.eventType}:${input.trainNumber ?? ''}:${input.signalName ?? ''}`;
     const now = Date.now();
     if (key === this.lastEventKey && now - this.lastEventAt < 2500) {
       return;
@@ -138,22 +202,24 @@ class WalkieTalkieCommsManager {
     let hindiSpeechText = '';
     let source: 'GEMINI' | 'LOCAL' = 'LOCAL';
 
-    try {
-      const resp = await fetch('/api/comms/dialogue', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(input),
-      });
-      if (resp.ok) {
-        const data = await resp.json();
-        if (data.englishText && data.hindiSpeechText) {
-          englishText = data.englishText;
-          hindiSpeechText = data.hindiSpeechText;
-          source = 'GEMINI';
+    if (!this.preferOfflineVoice && navigator.onLine) {
+      try {
+        const resp = await fetch('/api/comms/dialogue', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify(input),
+        });
+        if (resp.ok) {
+          const data = await resp.json();
+          if (data.englishText && data.hindiSpeechText) {
+            englishText = data.englishText;
+            hindiSpeechText = data.hindiSpeechText;
+            source = 'GEMINI';
+          }
         }
+      } catch {
+        // Offline fallback handled cleanly below
       }
-    } catch {
-      // Fallback handled cleanly below
     }
 
     if (!englishText || !hindiSpeechText) {
@@ -173,6 +239,7 @@ class WalkieTalkieCommsManager {
       hindiSpeechText,
       isPlaying: false,
       source,
+      kind: 'RADIO',
     };
 
     onMessageCreated(msg);
@@ -183,36 +250,81 @@ class WalkieTalkieCommsManager {
     }
   }
 
+  public dispatchAnnouncement(
+    input: AnnouncementDispatchInput,
+    onMessageCreated: (msg: RadioMessage) => void,
+    onPlayState: (id: string, playing: boolean) => void
+  ) {
+    const now = Date.now();
+    const { englishText, hindiSpeechText } = buildAnnouncementText(input);
+    const msg: RadioMessage = {
+      id: `pa-${now}-${Math.floor(Math.random() * 999)}`,
+      simTimeStr: input.simTimeStr,
+      speaker: 'STATION_MASTER',
+      speakerLabel: 'Station PA Announcement',
+      trainNumber: input.trainNumber || undefined,
+      englishText,
+      hindiSpeechText,
+      isPlaying: false,
+      source: 'LOCAL',
+      kind: 'ANNOUNCEMENT',
+    };
+
+    onMessageCreated(msg);
+
+    if (this.announcementsEnabled) {
+      this.queue.push({ msg, onPlayState });
+      this.processQueue();
+    }
+  }
+
   private async processQueue() {
-    if (this.isPlaying || !this.radioEnabled) return;
+    if (this.isPlaying) return;
     const next = this.queue.shift();
     if (!next) return;
 
-    this.isPlaying = true;
     const { msg, onPlayState } = next;
+    const isPA = msg.kind === 'ANNOUNCEMENT';
+    if ((isPA && !this.announcementsEnabled) || (!isPA && !this.radioEnabled)) {
+      if (this.queue.length > 0) this.processQueue();
+      return;
+    }
+
+    this.isPlaying = true;
     onPlayState(msg.id, true);
-    soundEngine.playRadioSquelch('START');
+
+    if (isPA) {
+      soundEngine.playStationChime();
+    } else {
+      soundEngine.playRadioSquelch('START');
+    }
 
     try {
-      const playedGeminiTts = await this.playGeminiHindiTts(msg.hindiSpeechText, msg.speaker);
-      if (!playedGeminiTts) {
-        await this.playBrowserHindiFallback(msg.hindiSpeechText, msg.speaker);
+      const vol = isPA ? this.announcementVolume : this.radioVolume;
+      let playedGemini = false;
+      if (!this.preferOfflineVoice && navigator.onLine) {
+        playedGemini = await this.playGeminiHindiTts(msg.hindiSpeechText, msg.speaker, vol);
+      }
+      if (!playedGemini) {
+        await this.playBrowserHindiFallback(msg.hindiSpeechText, msg.speaker, vol);
       }
     } finally {
-      soundEngine.playRadioSquelch('END');
+      if (!isPA) {
+        soundEngine.playRadioSquelch('END');
+      }
       onPlayState(msg.id, false);
       this.isPlaying = false;
-      if (this.queue.length > 0 && this.radioEnabled) {
-        setTimeout(() => this.processQueue(), 220);
+      if (this.queue.length > 0) {
+        setTimeout(() => this.processQueue(), 240);
       }
     }
   }
 
   private async playGeminiHindiTts(
     hindiText: string,
-    speaker: RadioCharacter
+    speaker: RadioCharacter,
+    vol: number
   ): Promise<boolean> {
-    if (!this.radioEnabled) return false;
     try {
       const resp = await fetch('/api/comms/tts', {
         method: 'POST',
@@ -225,7 +337,7 @@ class WalkieTalkieCommsManager {
 
       return await new Promise<boolean>((resolve) => {
         const audio = new Audio(`data:${data.mimeType || 'audio/wav'};base64,${data.audioBase64}`);
-        audio.volume = this.volume;
+        audio.volume = vol;
         this.currentAudio = audio;
         audio.onended = () => {
           this.currentAudio = null;
@@ -245,16 +357,20 @@ class WalkieTalkieCommsManager {
     }
   }
 
-  private playBrowserHindiFallback(hindiText: string, speaker: RadioCharacter): Promise<void> {
+  private playBrowserHindiFallback(
+    hindiText: string,
+    speaker: RadioCharacter,
+    vol: number
+  ): Promise<void> {
     return new Promise((resolve) => {
-      if (typeof window === 'undefined' || !('speechSynthesis' in window) || !this.radioEnabled) {
+      if (typeof window === 'undefined' || !('speechSynthesis' in window)) {
         setTimeout(resolve, 1400);
         return;
       }
 
       const utter = new SpeechSynthesisUtterance(hindiText);
       utter.lang = 'hi-IN';
-      utter.volume = this.volume;
+      utter.volume = vol;
 
       const voices = window.speechSynthesis.getVoices();
       const hindiVoices = voices.filter((v) => v.lang.toLowerCase().startsWith('hi'));
@@ -268,9 +384,8 @@ class WalkieTalkieCommsManager {
         utter.voice = hindiVoices[idx];
       }
 
-      // Distinct pitch & rate for the 3 AI characters
       utter.pitch = speaker === 'STATION_MASTER' ? 0.92 : speaker === 'LOCO_PILOT' ? 1.05 : 1.15;
-      utter.rate = speaker === 'LOCO_PILOT' ? 1.06 : 0.98;
+      utter.rate = speaker === 'LOCO_PILOT' ? 1.06 : 0.96;
 
       let settled = false;
       const done = () => {
@@ -282,7 +397,7 @@ class WalkieTalkieCommsManager {
 
       utter.onend = done;
       utter.onerror = done;
-      setTimeout(done, 7000);
+      setTimeout(done, 7500);
       window.speechSynthesis.speak(utter);
     });
   }

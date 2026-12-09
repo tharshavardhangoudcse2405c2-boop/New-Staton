@@ -27,9 +27,21 @@ export type TrainOperationalStatus =
   | 'THROUGH_PASS'
   | 'CLEARED';
 
-export type WeatherCondition = 'CLEAR' | 'MONSOON_RAIN' | 'WINTER_FOG';
+export type TimetableStatus =
+  | 'ON_TIME'
+  | 'APPROACHING'
+  | 'ARRIVED'
+  | 'WAITING'
+  | 'DELAYED'
+  | 'DEPARTED'
+  | 'CANCELLED'
+  | 'DIVERTED';
 
-export type DifficultyLevel = 'BEGINNER' | 'STANDARD' | 'EXPERT';
+export type WeatherCondition = 'CLEAR' | 'RAIN' | 'HEAVY_RAIN' | 'FOG';
+
+export type TimeOfDay = 'MORNING' | 'AFTERNOON' | 'EVENING' | 'NIGHT';
+
+export type DifficultyLevel = 'BEGINNER' | 'INTERMEDIATE' | 'ADVANCED' | 'EXPERT';
 
 export type StationLayoutType =
   | 'DOUBLE_LINE_JUNCTION'
@@ -39,6 +51,15 @@ export type StationLayoutType =
 
 export type RadioCharacter = 'STATION_MASTER' | 'LOCO_PILOT' | 'TRAIN_GUARD';
 
+export type IncidentType =
+  | 'SIGNAL_FAILURE'
+  | 'POINT_FAILURE'
+  | 'TRACK_OBSTRUCTION'
+  | 'TRAIN_BREAKDOWN'
+  | 'POWER_DISRUPTION'
+  | 'EMERGENCY_TRAIN'
+  | 'PLATFORM_CONGESTION';
+
 export interface StationDefinition {
   code: string;
   name: string;
@@ -46,6 +67,7 @@ export interface StationDefinition {
   state: string;
   stateCode: string;
   zone: string;
+  zoneCode: string;
   division: string;
   platforms: number;
   layoutType: StationLayoutType;
@@ -55,12 +77,27 @@ export interface StationDefinition {
   junctionLines: string[];
   difficulty: DifficultyLevel;
   trafficPerHour: number;
-  /** Explicit disclosure per realism requirement */
   infrastructureStatus: 'VERIFIED_PROFILE' | 'SIMULATED_CONFIG';
   infrastructureNote: string;
-  mapX: number; // 0..1000 SVG coordinate on India Map
-  mapY: number; // 0..1100 SVG coordinate on India Map
+  mapX: number;
+  mapY: number;
   description: string;
+}
+
+export interface ScenarioDefinition {
+  id: string;
+  title: string;
+  subtitle: string;
+  difficulty: DifficultyLevel;
+  weather: WeatherCondition;
+  timeOfDay: TimeOfDay;
+  trafficMultiplier: number;
+  incidentRate: number;
+  freightBias: boolean;
+  delayBiasMinutes: number;
+  objectiveTrains: number;
+  recommendedStationCode: string;
+  briefing: string;
 }
 
 export interface TrainTemplate {
@@ -70,7 +107,7 @@ export interface TrainTemplate {
   locoClass: string;
   maxSpeedKmh: number;
   lengthCoaches: number;
-  defaultStopMinutes: number; // 0 for non-stop through / freight overtake optional
+  defaultStopMinutes: number;
   origin: string;
   destination: string;
 }
@@ -78,10 +115,9 @@ export interface TrainTemplate {
 export interface TrackSegment {
   id: string;
   label: string;
-  /** Logical lane index (0 = top loop/platform, 1 = UP main, 2 = DN main, etc.) */
   lane: number;
-  x1: number; // 0..1200 normalized schematic space
-  y1: number; // 0..560 normalized schematic space
+  x1: number;
+  y1: number;
   x2: number;
   y2: number;
   speedLimitKmh: number;
@@ -92,6 +128,7 @@ export interface TrackSegment {
   occupiedByTrainId: string | null;
   lockedByRouteId: string | null;
   proposedByRouteId: string | null;
+  obstructed: boolean;
   nextSegmentIds: string[];
   prevSegmentIds: string[];
 }
@@ -119,7 +156,6 @@ export interface RailwaySignal {
   x: number;
   y: number;
   aspect: SignalAspect;
-  /** Signal aspect failure (e.g., green bulb fused -> max YELLOW) */
   greenAspectFault: boolean;
   lockedRouteId: string | null;
   protectedPlatform?: number;
@@ -134,6 +170,7 @@ export interface PlatformInfo {
   y: number;
   side: 'TOP' | 'BOTTOM' | 'ISLAND';
   occupiedByTrainId: string | null;
+  crowdLevel: number; // 0..100 simulated waiting passengers
 }
 
 export interface RouteProposal {
@@ -169,13 +206,13 @@ export interface ActiveTrain {
   currentSpeedKmh: number;
   lengthCoaches: number;
   scheduledArrivalSec: number;
+  estimatedArrivalSec: number;
   scheduledDepartureSec: number;
   delayMinutes: number;
   assignedPlatform: number | null;
   requiresStop: boolean;
   status: TrainOperationalStatus;
   currentSegmentId: string;
-  /** 0.0 to 1.0 progress along currentSegmentId */
   segmentProgress: number;
   routeSegmentQueue: string[];
   lockedRouteId: string | null;
@@ -183,9 +220,53 @@ export interface ActiveTrain {
   guardReadyReported: boolean;
   approachReported: boolean;
   hornPlayed: boolean;
+  brokenDown: boolean;
   x: number;
   y: number;
   angleRad: number;
+}
+
+export interface TimetableEntry {
+  id: string;
+  trainNumber: string;
+  trainName: string;
+  category: TrainCategory;
+  direction: TrainDirection;
+  origin: string;
+  destination: string;
+  scheduledArrivalSec: number;
+  scheduledDepartureSec: number;
+  platformNumber: number | null;
+  delayMinutes: number;
+  status: TimetableStatus;
+  isSimulatedSchedule: boolean;
+}
+
+export interface ActiveIncident {
+  id: string;
+  type: IncidentType;
+  title: string;
+  description: string;
+  aiAdvice: string;
+  affectedTargetId: string;
+  affectedLabel: string;
+  createdAtSimSec: number;
+  resolved: boolean;
+  actions: Array<{
+    id: string;
+    label: string;
+    effectKind: 'REPAIR_SIGNAL' | 'REPAIR_POINT' | 'CLEAR_OBSTRUCTION' | 'RESTART_TRAIN' | 'RESTORE_POWER' | 'HOLD_AND_REROUTE';
+  }>;
+}
+
+export interface SignalHistoryEntry {
+  id: string;
+  simTimeStr: string;
+  signalId: string;
+  signalName: string;
+  requestedAspect: SignalAspect;
+  allowed: boolean;
+  reason: string;
 }
 
 export interface InterlockingFeedback {
@@ -207,12 +288,20 @@ export interface RadioMessage {
   hindiSpeechText: string;
   isPlaying?: boolean;
   source: 'GEMINI' | 'LOCAL';
+  kind?: 'RADIO' | 'ANNOUNCEMENT';
 }
 
 export interface OperationalEvent {
   id: string;
   simTimeStr: string;
   severity: 'INFO' | 'WARNING' | 'CRITICAL';
+  title: string;
+  detail: string;
+}
+
+export interface TrafficRecommendation {
+  id: string;
+  severity: 'INFO' | 'WARNING';
   title: string;
   detail: string;
 }
@@ -225,13 +314,28 @@ export interface SimulationPerformance {
   safetyViolationsAttempted: number;
   routesAccepted: number;
   routesRejected: number;
+  incidentsResolved: number;
+  totalWaitingSec: number;
+}
+
+export interface GameSettings {
+  radioEnabled: boolean;
+  announcementsEnabled: boolean;
+  radioVolume: number;
+  announcementVolume: number;
+  ambientVolume: number;
+  highContrastDiagram: boolean;
+  graphicsQuality: 'HIGH' | 'BALANCED';
+  preferOfflineVoice: boolean;
 }
 
 export interface SimulationState {
   station: StationDefinition;
+  scenario: ScenarioDefinition | null;
   difficulty: DifficultyLevel;
   weather: WeatherCondition;
-  simTimeSec: number; // Seconds since 00:00
+  timeOfDay: TimeOfDay;
+  simTimeSec: number;
   speedMultiplier: 1 | 2 | 4;
   paused: boolean;
   segments: TrackSegment[];
@@ -239,7 +343,10 @@ export interface SimulationState {
   signals: RailwaySignal[];
   platforms: PlatformInfo[];
   trains: ActiveTrain[];
+  timetable: TimetableEntry[];
   proposals: RouteProposal[];
+  incidents: ActiveIncident[];
+  signalHistory: SignalHistoryEntry[];
   selectedTrainId: string | null;
   selectedSignalId: string | null;
   lastInterlockingFeedback: InterlockingFeedback | null;
@@ -249,10 +356,13 @@ export interface SimulationState {
   tutorialStep: number;
   nextTrainSpawnSec: number;
   nextFaultCheckSec: number;
+  ohePowerOk: boolean;
 }
 
 export interface SaveSlot {
   id: string;
+  label: string;
+  isAutoSave?: boolean;
   savedAtIso: string;
   stationCode: string;
   stationName: string;
@@ -268,6 +378,7 @@ export interface CareerStats {
   totalTrainsHandled: number;
   totalOnTime: number;
   totalSafetyMistakes: number;
+  totalIncidentsResolved: number;
   stationsCommanded: string[];
   rank: string;
 }

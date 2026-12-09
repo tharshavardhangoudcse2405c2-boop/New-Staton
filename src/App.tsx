@@ -1,9 +1,11 @@
 import React, { useCallback, useEffect, useRef, useState } from 'react';
+import { AlertTriangle, Clock } from 'lucide-react';
 import {
   acceptRouteProposal,
   changeSignalAspect,
   createInitialSimulationState,
   rejectRouteProposal,
+  resolveIncident,
   stepSimulation,
 } from './engine/simulationEngine';
 import { formatSimTime } from './engine/safetyEngine';
@@ -11,47 +13,81 @@ import {
   CameraView,
   CareerStats,
   DifficultyLevel,
+  GameSettings,
   RadioCharacter,
   RadioMessage,
   SaveSlot,
+  ScenarioDefinition,
   SignalAspect,
   SimulationState,
   StationDefinition,
+  TimeOfDay,
   WeatherCondition,
 } from './engine/types';
 import { commsManager } from './services/commsManager';
 import { soundEngine } from './services/soundEffects';
 import {
   deleteSaveSlot,
+  loadAutoShift,
   loadCareerStats,
   loadSaveSlots,
+  loadSettings,
   recordSessionCareerProgress,
+  saveAutoShift,
+  saveSettings,
   saveSimulationShift,
 } from './services/storage';
 import { StationSelector } from './components/StationSelector';
 import { TopBar } from './components/TopBar';
-import { StationOverviewCanvas } from './components/StationOverviewCanvas';
+import { StationOverview3D } from './components/StationOverview3D';
 import { ControlRoomVDU } from './components/ControlRoomVDU';
+import { TimetablePanel } from './components/TimetablePanel';
 import { SideActionPanel } from './components/SideActionPanel';
 import { SignalControlDesk } from './components/SignalControlDesk';
 import { WalkieTalkiePanel } from './components/WalkieTalkiePanel';
 import { TutorialGuide } from './components/TutorialGuide';
+import { SettingsGuideModal } from './components/SettingsGuideModal';
 
 export default function App() {
   const [simState, setSimState] = useState<SimulationState | null>(null);
   const [cameraView, setCameraView] = useState<CameraView>('OVERVIEW');
   const [radioMessages, setRadioMessages] = useState<RadioMessage[]>([]);
-  const [radioEnabled, setRadioEnabled] = useState(true);
-  const [radioVolume, setRadioVolume] = useState(0.8);
+  const [settings, setSettings] = useState<GameSettings>(() => loadSettings());
+  const [showSettingsModal, setShowSettingsModal] = useState(false);
+  const [showMobileTimetable, setShowMobileTimetable] = useState(false);
   const [rejectionExplanation, setRejectionExplanation] = useState<string | null>(null);
   const [saveSlots, setSaveSlots] = useState<SaveSlot[]>(() => loadSaveSlots());
+  const [autoSaveSlot, setAutoSaveSlot] = useState<SaveSlot | null>(() => loadAutoShift());
   const [careerStats, setCareerStats] = useState<CareerStats>(() => loadCareerStats());
   const [saveFlash, setSaveFlash] = useState(false);
 
   const simStateRef = useRef<SimulationState | null>(null);
   simStateRef.current = simState;
 
-  const lastRecordedPerfRef = useRef({ trains: 0, score: 100, onTime: 0, mistakes: 0 });
+  const lastRecordedPerfRef = useRef({
+    trains: 0,
+    score: 100,
+    onTime: 0,
+    mistakes: 0,
+    incidents: 0,
+  });
+
+  // Sync audio & voice settings into sound & comms engines
+  useEffect(() => {
+    commsManager.setRadioEnabled(settings.radioEnabled);
+    commsManager.setAnnouncementsEnabled(settings.announcementsEnabled);
+    commsManager.setVolume(settings.radioVolume);
+    commsManager.setAnnouncementVolume(settings.announcementVolume);
+    commsManager.setPreferOfflineVoice(settings.preferOfflineVoice);
+    soundEngine.setEnabled(settings.radioEnabled || settings.ambientVolume > 0);
+    soundEngine.setVolume(settings.radioVolume);
+    soundEngine.setAmbientVolume(settings.ambientVolume);
+    saveSettings(settings);
+  }, [settings]);
+
+  useEffect(() => {
+    soundEngine.setCameraView(cameraView);
+  }, [cameraView]);
 
   const pushRadioMessage = useCallback(
     (
@@ -78,7 +114,41 @@ export default function App() {
           ...details,
         },
         (msg) => {
-          setRadioMessages((prev) => [msg, ...prev].slice(0, 30));
+          setRadioMessages((prev) => [msg, ...prev].slice(0, 32));
+        },
+        (msgId, playing) => {
+          setRadioMessages((prev) =>
+            prev.map((m) => (m.id === msgId ? { ...m, isPlaying: playing } : m))
+          );
+        }
+      );
+    },
+    []
+  );
+
+  const pushAnnouncement = useCallback(
+    (
+      simSnapshot: SimulationState,
+      ann: {
+        eventType: 'ARRIVING' | 'DELAYED' | 'DEPARTING' | 'PLATFORM_CHANGE' | 'EMERGENCY';
+        trainNumber: string;
+        trainName: string;
+        platformNumber?: number;
+        delayMinutes?: number;
+        origin?: string;
+        destination?: string;
+        extraContext?: string;
+      }
+    ) => {
+      commsManager.dispatchAnnouncement(
+        {
+          ...ann,
+          stationName: simSnapshot.station.name,
+          stationCode: simSnapshot.station.code,
+          simTimeStr: formatSimTime(simSnapshot.simTimeSec),
+        },
+        (msg) => {
+          setRadioMessages((prev) => [msg, ...prev].slice(0, 32));
         },
         (msgId, playing) => {
           setRadioMessages((prev) =>
@@ -94,13 +164,28 @@ export default function App() {
     station: StationDefinition,
     difficulty: DifficultyLevel,
     weather: WeatherCondition,
-    tutorialActive: boolean
+    tutorialActive: boolean,
+    timeOfDay: TimeOfDay,
+    scenario: ScenarioDefinition | null
   ) => {
     commsManager.stopCurrentPlayback();
     setRadioMessages([]);
     setRejectionExplanation(null);
-    const fresh = createInitialSimulationState(station, difficulty, weather, tutorialActive);
-    lastRecordedPerfRef.current = { trains: 0, score: 100, onTime: 0, mistakes: 0 };
+    const fresh = createInitialSimulationState(
+      station,
+      difficulty,
+      weather,
+      tutorialActive,
+      timeOfDay,
+      scenario
+    );
+    lastRecordedPerfRef.current = {
+      trains: 0,
+      score: 100,
+      onTime: 0,
+      mistakes: 0,
+      incidents: 0,
+    };
     setSimState(fresh);
     setCameraView('OVERVIEW');
     soundEngine.playStationChime();
@@ -124,6 +209,7 @@ export default function App() {
       score: slot.state.performance.score,
       onTime: slot.state.performance.onTimeCount,
       mistakes: slot.state.performance.safetyViolationsAttempted,
+      incidents: slot.state.performance.incidentsResolved ?? 0,
     };
     setSimState({ ...slot.state, paused: false });
     soundEngine.playStationChime();
@@ -134,9 +220,25 @@ export default function App() {
   };
 
   const handleExitToMap = () => {
+    if (simStateRef.current) {
+      saveAutoShift(simStateRef.current);
+      setAutoSaveSlot(loadAutoShift());
+    }
     commsManager.stopCurrentPlayback();
     setSimState(null);
   };
+
+  // Auto-save active shift every 30 seconds
+  useEffect(() => {
+    if (!simState) return;
+    const autoSaveTimer = setInterval(() => {
+      if (simStateRef.current) {
+        saveAutoShift(simStateRef.current);
+        setAutoSaveSlot(loadAutoShift());
+      }
+    }, 30000);
+    return () => clearInterval(autoSaveTimer);
+  }, [Boolean(simState)]);
 
   // Main deterministic simulation loop
   useEffect(() => {
@@ -149,26 +251,30 @@ export default function App() {
       const dtSimSec = (intervalMs / 1000) * cur.speedMultiplier;
       const { state: next, effects } = stepSimulation(cur, dtSimSec);
 
-      // Tutorial gentle auto-advance from step 1->3 when first proposal is visible
       let finalNext = next;
-      if (next.tutorialActive && next.tutorialStep === 1 && next.proposals.some((p) => p.status === 'PROPOSED')) {
+      if (
+        next.tutorialActive &&
+        next.tutorialStep === 1 &&
+        next.proposals.some((p) => p.status === 'PROPOSED')
+      ) {
         finalNext = { ...next, tutorialStep: 3 };
       }
 
       setSimState(finalNext);
 
-      // Sync career progress deltas cleanly
       const prevPerf = lastRecordedPerfRef.current;
       const dTrains = finalNext.performance.trainsHandled - prevPerf.trains;
       const dScore = finalNext.performance.score - prevPerf.score;
       const dOnTime = finalNext.performance.onTimeCount - prevPerf.onTime;
       const dMistakes = finalNext.performance.safetyViolationsAttempted - prevPerf.mistakes;
-      if (dTrains > 0 || dMistakes > 0) {
+      const dIncidents = finalNext.performance.incidentsResolved - prevPerf.incidents;
+      if (dTrains > 0 || dMistakes > 0 || dIncidents > 0) {
         lastRecordedPerfRef.current = {
           trains: finalNext.performance.trainsHandled,
           score: finalNext.performance.score,
           onTime: finalNext.performance.onTimeCount,
           mistakes: finalNext.performance.safetyViolationsAttempted,
+          incidents: finalNext.performance.incidentsResolved,
         };
         setCareerStats(
           recordSessionCareerProgress(
@@ -176,16 +282,17 @@ export default function App() {
             Math.max(0, dScore),
             Math.max(0, dTrains),
             Math.max(0, dOnTime),
-            Math.max(0, dMistakes)
+            Math.max(0, dMistakes),
+            Math.max(0, dIncidents)
           )
         );
       }
 
-      // Trigger audio & radio effects
       for (const ef of effects) {
         if (ef.soundTrigger === 'HORN') soundEngine.playLocoHorn();
         else if (ef.soundTrigger === 'CHIME') soundEngine.playStationChime();
         else if (ef.soundTrigger === 'ALERT') soundEngine.playSafetyBuzzer();
+        else if (ef.soundTrigger === 'BRAKE') soundEngine.playBrakeHiss();
 
         if (ef.radioTrigger) {
           pushRadioMessage(
@@ -195,21 +302,32 @@ export default function App() {
             ef.radioTrigger
           );
         }
+
+        if (ef.announcementTrigger) {
+          pushAnnouncement(finalNext, ef.announcementTrigger);
+        }
       }
     }, intervalMs);
 
     return () => clearInterval(timer);
-  }, [Boolean(simState), pushRadioMessage]);
+  }, [Boolean(simState), pushRadioMessage, pushAnnouncement]);
 
   // Keyboard shortcuts for desktop Station Masters
   useEffect(() => {
     if (!simState) return;
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.target instanceof HTMLInputElement || e.target instanceof HTMLTextAreaElement) {
+      if (
+        e.target instanceof HTMLInputElement ||
+        e.target instanceof HTMLTextAreaElement ||
+        e.target instanceof HTMLSelectElement
+      ) {
         return;
       }
-      if (e.key.toLowerCase() === 'v') {
+      const key = e.key.toLowerCase();
+      if (key === 'v') {
         setCameraView((v) => (v === 'OVERVIEW' ? 'CONTROL_ROOM' : 'OVERVIEW'));
+      } else if (key === 'h') {
+        setShowSettingsModal((v) => !v);
       } else if (e.key === ' ') {
         e.preventDefault();
         setSimState((s) => (s ? { ...s, paused: !s.paused } : s));
@@ -259,29 +377,30 @@ export default function App() {
         trainName: prop.trainName,
       });
 
-      // Optionally enrich explanation with Gemini AI Route Advice
-      try {
-        const resp = await fetch('/api/ai/route-advice', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            stationName: next.station.name,
-            trainLabel: `${prop.trainNumber} ${prop.trainName}`,
-            rejectedRoute: prop.summary,
-            alternativeRoute: alternativeProposal?.summary ?? null,
-            yardSummary: `${next.trains.length} active trains, ${
-              next.platforms.filter((p) => !p.occupiedByTrainId).length
-            } platforms free.`,
-          }),
-        });
-        if (resp.ok) {
-          const data = await resp.json();
-          if (data.explanation) {
-            setRejectionExplanation(data.explanation);
+      if (navigator.onLine) {
+        try {
+          const resp = await fetch('/api/ai/route-advice', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              stationName: next.station.name,
+              trainLabel: `${prop.trainNumber} ${prop.trainName}`,
+              rejectedRoute: prop.summary,
+              alternativeRoute: alternativeProposal?.summary ?? null,
+              yardSummary: `${next.trains.length} active trains, ${
+                next.platforms.filter((p) => !p.occupiedByTrainId).length
+              } platforms free.`,
+            }),
+          });
+          if (resp.ok) {
+            const data = await resp.json();
+            if (data.explanation) {
+              setRejectionExplanation(data.explanation);
+            }
           }
+        } catch {
+          // Keep deterministic explanation cleanly
         }
-      } catch {
-        // Keep deterministic explanation cleanly
       }
     }
   };
@@ -315,24 +434,21 @@ export default function App() {
     }
   };
 
+  const handleResolveIncident = (incidentId: string, actionId: string) => {
+    const cur = simStateRef.current;
+    if (!cur) return;
+    const { state: next } = resolveIncident(cur, incidentId, actionId);
+    setSimState(next);
+    soundEngine.playPointLockClick();
+  };
+
   const handleSaveShift = () => {
     if (!simState) return;
     setSaveSlots(saveSimulationShift(simState));
+    saveAutoShift(simState);
+    setAutoSaveSlot(loadAutoShift());
     setSaveFlash(true);
     setTimeout(() => setSaveFlash(false), 1800);
-  };
-
-  const handleToggleRadio = () => {
-    const next = !radioEnabled;
-    setRadioEnabled(next);
-    commsManager.setRadioEnabled(next);
-    soundEngine.setEnabled(next);
-  };
-
-  const handleVolumeChange = (vol: number) => {
-    setRadioVolume(vol);
-    commsManager.setVolume(vol);
-    soundEngine.setVolume(vol);
   };
 
   if (!simState) {
@@ -340,12 +456,15 @@ export default function App() {
       <StationSelector
         careerStats={careerStats}
         saveSlots={saveSlots}
+        autoSaveSlot={autoSaveSlot}
         onStartStation={handleStartStation}
         onLoadSave={handleLoadSave}
         onDeleteSave={handleDeleteSave}
       />
     );
   }
+
+  const activeIncidents = simState.incidents.filter((i) => !i.resolved);
 
   return (
     <div className="min-h-screen bg-[#0B111A] text-slate-100 flex flex-col">
@@ -357,6 +476,7 @@ export default function App() {
         onTogglePause={() => setSimState((s) => (s ? { ...s, paused: !s.paused } : s))}
         onChangeSpeed={(speed) => setSimState((s) => (s ? { ...s, speedMultiplier: speed } : s))}
         onChangeWeather={(weather) => setSimState((s) => (s ? { ...s, weather } : s))}
+        onChangeTimeOfDay={(timeOfDay) => setSimState((s) => (s ? { ...s, timeOfDay } : s))}
         onSaveShift={handleSaveShift}
         onToggleTutorial={() =>
           setSimState((s) =>
@@ -369,10 +489,11 @@ export default function App() {
               : s
           )
         }
+        onOpenSettings={() => setShowSettingsModal(true)}
         onExitToMap={handleExitToMap}
       />
 
-      <main className="flex-1 max-w-[1600px] w-full mx-auto p-3 sm:p-4 flex flex-col gap-3">
+      <main className="flex-1 max-w-[1680px] w-full mx-auto p-3 sm:p-4 flex flex-col gap-3">
         {simState.tutorialActive && (
           <TutorialGuide
             step={simState.tutorialStep}
@@ -382,14 +503,65 @@ export default function App() {
           />
         )}
 
-        {/* Central Operations Split: Viewport + Signal Desk (Left) & AI Route / Train Panel (Right) */}
+        {/* Active Incident Banner (quick visibility when fault occurs) */}
+        {activeIncidents.length > 0 && (
+          <div className="rounded-xl border border-red-500/50 bg-red-950/35 px-4 py-2.5 flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div className="flex items-center gap-2 min-w-0">
+              <AlertTriangle className="w-4 h-4 text-red-400 shrink-0" />
+              <span className="font-semibold text-red-200 truncate">
+                {activeIncidents[0].title}: {activeIncidents[0].description}
+              </span>
+            </div>
+            <div className="flex items-center gap-2 shrink-0">
+              {activeIncidents[0].actions.slice(0, 1).map((act) => (
+                <button
+                  key={act.id}
+                  type="button"
+                  onClick={() => handleResolveIncident(activeIncidents[0].id, act.id)}
+                  className="px-3 py-1 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold cursor-pointer"
+                >
+                  {act.label}
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* Mobile Timetable Quick Toggle */}
+        <div className="lg:hidden flex items-center justify-between">
+          <button
+            type="button"
+            onClick={() => setShowMobileTimetable((v) => !v)}
+            className="inline-flex items-center gap-2 px-3 py-2 rounded-lg border border-slate-700 bg-[#111827] text-xs font-medium text-slate-200 cursor-pointer"
+          >
+            <Clock className="w-3.5 h-3.5 text-amber-400" />
+            <span>{showMobileTimetable ? 'Hide Timetable & Platforms' : 'Show Live Timetable & Platforms'}</span>
+          </button>
+        </div>
+
+        {/* Ergonomic 3-Column Operations Workspace */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-3 items-stretch flex-1">
-          <div className="lg:col-span-8 flex flex-col gap-3 min-h-0">
-            {/* Switchable Camera Viewport */}
-            <div className="rounded-xl border border-slate-800 bg-[#0D1520] overflow-hidden h-[360px] sm:h-[440px] lg:h-[470px]">
+          {/* Left Panel: Live Timetable & Platform Occupancy */}
+          <div
+            className={`lg:col-span-3 min-h-[340px] lg:max-h-[660px] ${
+              showMobileTimetable ? 'block' : 'hidden lg:block'
+            }`}
+          >
+            <TimetablePanel
+              state={simState}
+              onSelectTrain={(trainId) =>
+                setSimState((s) => (s ? { ...s, selectedTrainId: trainId } : s))
+              }
+            />
+          </div>
+
+          {/* Center: Switchable 3D Station Overview / Control Room VDU + Signal Desk */}
+          <div className="lg:col-span-6 flex flex-col gap-3 min-h-0">
+            <div className="rounded-xl border border-slate-800 bg-[#0D1520] overflow-hidden h-[340px] sm:h-[430px] lg:h-[470px]">
               {cameraView === 'OVERVIEW' ? (
-                <StationOverviewCanvas
+                <StationOverview3D
                   state={simState}
+                  graphicsQuality={settings.graphicsQuality}
                   onSelectSignal={(signalId) =>
                     setSimState((s) => (s ? { ...s, selectedSignalId: signalId } : s))
                   }
@@ -400,6 +572,7 @@ export default function App() {
               ) : (
                 <ControlRoomVDU
                   state={simState}
+                  highContrastDiagram={settings.highContrastDiagram}
                   onSelectSignal={(signalId) =>
                     setSimState((s) => (s ? { ...s, selectedSignalId: signalId } : s))
                   }
@@ -410,7 +583,6 @@ export default function App() {
               )}
             </div>
 
-            {/* Bottom Signal Control Panel */}
             <SignalControlDesk
               state={simState}
               onSelectSignal={(signalId) =>
@@ -420,8 +592,8 @@ export default function App() {
             />
           </div>
 
-          {/* Right Side Action Panel (AI Route Proposals, Trains, Log) */}
-          <div className="lg:col-span-4 min-h-[380px] lg:max-h-[640px]">
+          {/* Right Panel: AI Routes, Train Telemetry, Traffic AI & Incidents, Log */}
+          <div className="lg:col-span-3 min-h-[380px] lg:max-h-[660px]">
             <SideActionPanel
               state={simState}
               rejectionExplanation={rejectionExplanation}
@@ -430,19 +602,39 @@ export default function App() {
               onSelectTrain={(trainId) =>
                 setSimState((s) => (s ? { ...s, selectedTrainId: trainId } : s))
               }
+              onResolveIncident={handleResolveIncident}
             />
           </div>
         </div>
 
-        {/* Bottom AI Walkie-Talkie Communication Console */}
+        {/* Bottom AI Walkie-Talkie & PA Console */}
         <WalkieTalkiePanel
           messages={radioMessages}
-          radioEnabled={radioEnabled}
-          volume={radioVolume}
-          onToggleRadio={handleToggleRadio}
-          onChangeVolume={handleVolumeChange}
+          radioEnabled={settings.radioEnabled}
+          announcementsEnabled={settings.announcementsEnabled}
+          volume={settings.radioVolume}
+          onToggleRadio={() =>
+            setSettings((prev) => ({ ...prev, radioEnabled: !prev.radioEnabled }))
+          }
+          onToggleAnnouncements={() =>
+            setSettings((prev) => ({
+              ...prev,
+              announcementsEnabled: !prev.announcementsEnabled,
+            }))
+          }
+          onChangeVolume={(vol) =>
+            setSettings((prev) => ({ ...prev, radioVolume: vol }))
+          }
         />
       </main>
+
+      {showSettingsModal && (
+        <SettingsGuideModal
+          settings={settings}
+          onUpdateSettings={setSettings}
+          onClose={() => setShowSettingsModal(false)}
+        />
+      )}
     </div>
   );
 }

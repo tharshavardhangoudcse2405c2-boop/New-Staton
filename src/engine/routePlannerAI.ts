@@ -3,6 +3,7 @@ import {
   RouteProposal,
   SignalAspect,
   SimulationState,
+  TrafficRecommendation,
 } from './types';
 import { validateRouteForLocking } from './safetyEngine';
 
@@ -20,6 +21,65 @@ interface CandidateRoute {
   priorityScore: number;
 }
 
+export function analyzeTrafficRecommendations(state: SimulationState): TrafficRecommendation[] {
+  const recs: TrafficRecommendation[] = [];
+
+  const freePlatforms = state.platforms.filter((p) => !p.occupiedByTrainId);
+  if (freePlatforms.length <= 1 && state.trains.length >= 2) {
+    recs.push({
+      id: 'rec-congestion',
+      severity: 'WARNING',
+      title: 'Platform Congestion Advisory',
+      detail: `Only ${freePlatforms.length} platform(s) free. Prioritize clearing trains marked READY FOR DEPARTURE to prevent outer-home detention.`,
+    });
+  }
+
+  const waitingExpress = state.trains.find(
+    (t) =>
+      (t.category === 'VANDE_BHARAT' || t.category === 'RAJDHANI' || t.category === 'SHATABDI') &&
+      (t.status === 'WAITING_ROUTE' || t.status === 'WAITING_SIGNAL')
+  );
+  const freightInYard = state.trains.find((t) => t.category === 'FREIGHT');
+  if (waitingExpress && freightInYard) {
+    recs.push({
+      id: 'rec-overtake',
+      severity: 'WARNING',
+      title: `Priority Overtake: ${waitingExpress.number} ${waitingExpress.name}`,
+      detail: `Hold Freight ${freightInYard.number} on a loop line so flagship ${waitingExpress.category.replace('_', ' ')} can clear on the main line.`,
+    });
+  }
+
+  const delayedTrains = state.trains.filter((t) => t.delayMinutes >= 5);
+  if (delayedTrains.length > 0) {
+    recs.push({
+      id: 'rec-delay',
+      severity: 'INFO',
+      title: `${delayedTrains.length} Delayed Service(s) Active`,
+      detail: `Train ${delayedTrains[0].number} is running ${delayedTrains[0].delayMinutes} min late. Promptly approve route & clear signal when safe to recover schedule.`,
+    });
+  }
+
+  if (state.weather === 'FOG' || state.weather === 'HEAVY_RAIN') {
+    recs.push({
+      id: 'rec-weather',
+      severity: 'INFO',
+      title: `${state.weather === 'FOG' ? 'Dense Fog' : 'Heavy Monsoon'} Speed Restriction`,
+      detail: 'Approach braking distances extended; keep one clear block ahead before clearing signals.',
+    });
+  }
+
+  if (recs.length === 0) {
+    recs.push({
+      id: 'rec-nominal',
+      severity: 'INFO',
+      title: 'Corridor Flow Balanced',
+      detail: 'No conflicting platform assignments detected. Continue standard route review and manual signal operation.',
+    });
+  }
+
+  return recs;
+}
+
 function isSegmentAvailableFor(
   state: SimulationState,
   segId: string,
@@ -27,6 +87,7 @@ function isSegmentAvailableFor(
 ): boolean {
   const seg = state.segments.find((s) => s.id === segId);
   if (!seg) return false;
+  if (seg.obstructed) return false;
   if (seg.occupiedByTrainId && seg.occupiedByTrainId !== trainId) return false;
   if (seg.lockedByRouteId) return false;
   // Avoid overlapping with another active PROPOSED route on the exact same throat/platform

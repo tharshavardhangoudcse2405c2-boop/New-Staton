@@ -2,44 +2,53 @@ import React, { useMemo, useState } from 'react';
 import {
   CloudFog,
   CloudRain,
+  CloudRainWind,
   Compass,
   FolderOpen,
   GraduationCap,
   MapPin,
+  Moon,
   Play,
+  RotateCcw,
   Search,
   ShieldCheck,
   Sun,
+  Sunrise,
+  Sunset,
   Trash2,
   TrainFront,
 } from 'lucide-react';
-import { INDIAN_STATES, INDIAN_STATIONS } from '../data/stations';
+import { SIMULATION_SCENARIOS } from '../data/scenarios';
+import { INDIAN_STATES, INDIAN_STATIONS, RAILWAY_ZONES } from '../data/stations';
 import {
   CareerStats,
   DifficultyLevel,
   SaveSlot,
+  ScenarioDefinition,
   StationDefinition,
+  TimeOfDay,
   WeatherCondition,
 } from '../engine/types';
 
 interface StationSelectorProps {
   careerStats: CareerStats;
   saveSlots: SaveSlot[];
+  autoSaveSlot: SaveSlot | null;
   onStartStation: (
     station: StationDefinition,
     difficulty: DifficultyLevel,
     weather: WeatherCondition,
-    tutorialActive: boolean
+    tutorialActive: boolean,
+    timeOfDay: TimeOfDay,
+    scenario: ScenarioDefinition | null
   ) => void;
   onLoadSave: (slot: SaveSlot) => void;
   onDeleteSave: (slotId: string) => void;
 }
 
-// Accurate simplified India mainland + Kashmir/Northeast SVG outline in 1000x1100 coordinate space
 const INDIA_OUTLINE_PATH =
   'M 295 75 L 348 80 L 392 108 L 415 152 L 385 185 L 408 228 L 456 262 L 535 300 L 622 332 L 690 342 L 732 325 L 775 298 L 832 288 L 908 264 L 955 292 L 948 345 L 912 375 L 892 428 L 866 465 L 836 420 L 818 378 L 778 386 L 758 430 L 758 492 L 742 542 L 705 572 L 664 622 L 598 674 L 542 715 L 502 778 L 494 845 L 468 905 L 434 958 L 384 1025 L 352 995 L 318 925 L 280 842 L 245 772 L 214 686 L 195 605 L 185 546 L 146 538 L 106 502 L 104 456 L 152 442 L 158 412 L 136 376 L 164 335 L 208 288 L 245 238 L 266 175 L 254 118 Z';
 
-// Major trunk rail lines rendered subtly on the India map for geographic context
 const TRUNK_LINES: Array<[string, string]> = [
   ['NDLS', 'CNB'],
   ['CNB', 'PNBE'],
@@ -76,17 +85,24 @@ const TRUNK_LINES: Array<[string, string]> = [
 export const StationSelector: React.FC<StationSelectorProps> = ({
   careerStats,
   saveSlots,
+  autoSaveSlot,
   onStartStation,
   onLoadSave,
   onDeleteSave,
 }) => {
   const [selectedState, setSelectedState] = useState<string>('ALL');
+  const [selectedZone, setSelectedZone] = useState<string>('ALL');
   const [searchQuery, setSearchQuery] = useState<string>('');
   const [selectedStation, setSelectedStation] = useState<StationDefinition>(
     INDIAN_STATIONS.find((s) => s.code === 'BPL') ?? INDIAN_STATIONS[0]
   );
-  const [difficulty, setDifficulty] = useState<DifficultyLevel>('STANDARD');
+  const [launchMode, setLaunchMode] = useState<'FREE_PLAY' | 'SCENARIO'>('FREE_PLAY');
+  const [selectedScenario, setSelectedScenario] = useState<ScenarioDefinition>(
+    SIMULATION_SCENARIOS[0]
+  );
+  const [difficulty, setDifficulty] = useState<DifficultyLevel>('INTERMEDIATE');
   const [weather, setWeather] = useState<WeatherCondition>('CLEAR');
+  const [timeOfDay, setTimeOfDay] = useState<TimeOfDay>('MORNING');
   const [showSavesModal, setShowSavesModal] = useState(false);
 
   const stationByCode = useMemo(() => {
@@ -99,31 +115,55 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
     const q = searchQuery.trim().toLowerCase();
     return INDIAN_STATIONS.filter((st) => {
       const matchesState = selectedState === 'ALL' || st.stateCode === selectedState;
+      const matchesZone = selectedZone === 'ALL' || st.zoneCode === selectedZone;
       const matchesQuery =
         !q ||
         st.name.toLowerCase().includes(q) ||
         st.code.toLowerCase().includes(q) ||
         st.state.toLowerCase().includes(q) ||
+        st.zone.toLowerCase().includes(q) ||
         st.hindiName.includes(q);
-      return matchesState && matchesQuery;
+      return matchesState && matchesZone && matchesQuery;
     });
-  }, [selectedState, searchQuery]);
+  }, [selectedState, selectedZone, searchQuery]);
 
   const handleStateChange = (stateCode: string) => {
     setSelectedState(stateCode);
     if (stateCode !== 'ALL') {
       const firstInState = INDIAN_STATIONS.find((s) => s.stateCode === stateCode);
-      if (firstInState) {
-        setSelectedStation(firstInState);
-      }
+      if (firstInState) setSelectedStation(firstInState);
     }
+  };
+
+  const handleZoneChange = (zoneCode: string) => {
+    setSelectedZone(zoneCode);
+    if (zoneCode !== 'ALL') {
+      const firstInZone = INDIAN_STATIONS.find((s) => s.zoneCode === zoneCode);
+      if (firstInZone) setSelectedStation(firstInZone);
+    }
+  };
+
+  const handleSelectScenario = (sc: ScenarioDefinition) => {
+    setSelectedScenario(sc);
+    setDifficulty(sc.difficulty);
+    setWeather(sc.weather);
+    setTimeOfDay(sc.timeOfDay);
+    const recStation = stationByCode.get(sc.recommendedStationCode);
+    if (recStation) setSelectedStation(recStation);
+  };
+
+  const getMarkerColor = (diff: DifficultyLevel) => {
+    if (diff === 'BEGINNER') return '#10B981';
+    if (diff === 'INTERMEDIATE') return '#F59E0B';
+    if (diff === 'ADVANCED') return '#F97316';
+    return '#EF4444';
   };
 
   return (
     <div className="min-h-screen bg-[#0B111A] text-slate-100 flex flex-col">
       {/* Clean 3-Zone Header */}
-      <header className="border-b border-slate-800/80 bg-[#0F172A]/90 backdrop-blur px-4 sm:px-8 py-4">
-        <div className="max-w-[1440px] mx-auto flex flex-wrap items-center justify-between gap-4">
+      <header className="border-b border-slate-800/80 bg-[#0F172A]/95 px-4 sm:px-8 py-4">
+        <div className="max-w-[1480px] mx-auto flex flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-3">
             <div className="w-9 h-9 rounded-lg bg-amber-500/15 border border-amber-500/30 flex items-center justify-center text-amber-400 shrink-0">
               <TrainFront className="w-5 h-5" />
@@ -133,7 +173,7 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-6 text-xs sm:text-sm text-slate-400">
+          <div className="flex items-center gap-4 sm:gap-6 text-xs sm:text-sm text-slate-400">
             <span className="whitespace-nowrap">
               Rank: <strong className="text-slate-100 font-medium">{careerStats.rank}</strong>
             </span>
@@ -151,7 +191,17 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
             </span>
           </div>
 
-          <div className="flex items-center gap-3">
+          <div className="flex items-center gap-2.5 flex-wrap">
+            {autoSaveSlot && (
+              <button
+                type="button"
+                onClick={() => onLoadSave(autoSaveSlot)}
+                className="inline-flex items-center gap-2 px-3.5 py-2 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 text-xs sm:text-sm font-bold transition-colors whitespace-nowrap shrink-0 cursor-pointer"
+              >
+                <RotateCcw className="w-4 h-4" />
+                <span>Continue ({autoSaveSlot.stationCode})</span>
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setShowSavesModal((v) => !v)}
@@ -165,8 +215,7 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
       </header>
 
       {/* Main Content Grid */}
-      <main className="flex-1 max-w-[1440px] w-full mx-auto px-4 sm:px-8 py-6 flex flex-col gap-6">
-        {/* Saved Shifts Drawer when toggled */}
+      <main className="flex-1 max-w-[1480px] w-full mx-auto px-4 sm:px-8 py-6 flex flex-col gap-6">
         {showSavesModal && (
           <section className="rounded-xl border border-slate-800 bg-[#111827] p-5">
             <div className="flex items-center justify-between mb-4">
@@ -188,7 +237,7 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
             </div>
             {saveSlots.length === 0 ? (
               <p className="text-sm text-slate-400 py-4">
-                No saved shifts yet. Use the Save Shift button inside the control room during any session.
+                No manual saved shifts yet. Use the Save button inside the control room during any session.
               </p>
             ) : (
               <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-3">
@@ -229,18 +278,15 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
           </section>
         )}
 
-        {/* Primary 3-Column Workstation Selection Layout */}
         <div className="grid grid-cols-1 lg:grid-cols-12 gap-6 items-stretch">
           {/* Left: Interactive India Railway Map (5 cols) */}
           <section className="lg:col-span-5 rounded-xl border border-slate-800 bg-[#111827] p-5 flex flex-col justify-between">
             <div>
-              <div className="flex items-center justify-between gap-2 mb-2">
-                <h1 className="font-display text-xl sm:text-2xl font-bold text-white text-balance">
-                  Select an Indian Railway Station
-                </h1>
-              </div>
-              <p className="text-xs sm:text-sm text-slate-400 mb-4">
-                Click any station marker across India’s rail network or filter by state to assume command as Station Master.
+              <h1 className="font-display text-xl sm:text-2xl font-bold text-white text-balance">
+                Select an Indian Railway Station
+              </h1>
+              <p className="text-xs sm:text-sm text-slate-400 mt-1.5 mb-4">
+                Click any station marker across India’s rail network or filter by State and Railway Zone.
               </p>
             </div>
 
@@ -259,7 +305,6 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                 </defs>
                 <rect x="40" y="40" width="940" height="1020" fill="url(#indiaBg)" />
 
-                {/* Subtle lat/lon graticule */}
                 {[200, 380, 560, 740, 920].map((y) => (
                   <line
                     key={`lat-${y}`}
@@ -285,7 +330,6 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                   />
                 ))}
 
-                {/* India Outline */}
                 <path
                   d={INDIA_OUTLINE_PATH}
                   fill="#131E2E"
@@ -294,7 +338,6 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                   strokeLinejoin="round"
                 />
 
-                {/* Trunk Railway Corridors */}
                 {TRUNK_LINES.map(([aCode, bCode]) => {
                   const a = stationByCode.get(aCode);
                   const b = stationByCode.get(bCode);
@@ -313,18 +356,12 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                   );
                 })}
 
-                {/* Clickable Station Markers */}
                 {INDIAN_STATIONS.map((st) => {
                   const isSelected = st.code === selectedStation.code;
                   const isDimmed =
                     filteredStations.length > 0 &&
                     !filteredStations.some((f) => f.code === st.code);
-                  const markerColor =
-                    st.difficulty === 'BEGINNER'
-                      ? '#10B981'
-                      : st.difficulty === 'STANDARD'
-                      ? '#F59E0B'
-                      : '#EF4444';
+                  const markerColor = getMarkerColor(st.difficulty);
 
                   return (
                     <g
@@ -367,20 +404,23 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                 })}
               </svg>
 
-              {/* Map Legend (Clean unboxed inline footer inside map frame) */}
-              <div className="absolute bottom-2.5 left-3 right-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 bg-[#0B111A]/85 backdrop-blur px-3 py-1.5 rounded border border-slate-800/80">
-                <span>Difficulty Markers:</span>
-                <div className="flex items-center gap-3">
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-emerald-500" />
+              <div className="absolute bottom-2.5 left-3 right-3 flex flex-wrap items-center justify-between gap-2 text-[11px] text-slate-400 bg-[#0B111A]/90 px-3 py-1.5 rounded border border-slate-800/80">
+                <span>Complexity:</span>
+                <div className="flex items-center gap-2.5 flex-wrap">
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-emerald-500" />
                     Beginner
                   </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-amber-500" />
-                    Standard
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-amber-500" />
+                    Interm.
                   </span>
-                  <span className="inline-flex items-center gap-1.5">
-                    <span className="w-2.5 h-2.5 rounded-full bg-red-500" />
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-orange-500" />
+                    Adv.
+                  </span>
+                  <span className="inline-flex items-center gap-1">
+                    <span className="w-2 h-2 rounded-full bg-red-500" />
                     Expert
                   </span>
                 </div>
@@ -388,7 +428,7 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
             </div>
           </section>
 
-          {/* Middle: State Filter & Station Search List (4 cols) */}
+          {/* Middle: State/Zone Filters & Station List (4 cols) */}
           <section className="lg:col-span-4 rounded-xl border border-slate-800 bg-[#111827] p-5 flex flex-col">
             <div className="flex flex-col gap-3 mb-4">
               <div className="relative">
@@ -402,26 +442,50 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                 />
               </div>
 
-              <div>
-                <label
-                  htmlFor="state-filter"
-                  className="block text-xs font-medium text-slate-400 mb-1.5"
-                >
-                  Filter by Indian State / UT
-                </label>
-                <select
-                  id="state-filter"
-                  value={selectedState}
-                  onChange={(e) => handleStateChange(e.target.value)}
-                  className="w-full px-3 py-2.5 rounded-lg bg-[#0B111A] border border-slate-700 text-sm text-white focus:outline-none focus:border-amber-500"
-                >
-                  <option value="ALL">All States & Union Territories ({INDIAN_STATIONS.length} stations)</option>
-                  {INDIAN_STATES.map((st) => (
-                    <option key={st.code} value={st.code}>
-                      {st.name}
-                    </option>
-                  ))}
-                </select>
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
+                <div>
+                  <label
+                    htmlFor="state-filter"
+                    className="block text-[11px] font-medium text-slate-400 mb-1"
+                  >
+                    State / UT
+                  </label>
+                  <select
+                    id="state-filter"
+                    value={selectedState}
+                    onChange={(e) => handleStateChange(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-lg bg-[#0B111A] border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-500"
+                  >
+                    <option value="ALL">All States ({INDIAN_STATIONS.length})</option>
+                    {INDIAN_STATES.map((st) => (
+                      <option key={st.code} value={st.code}>
+                        {st.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+
+                <div>
+                  <label
+                    htmlFor="zone-filter"
+                    className="block text-[11px] font-medium text-slate-400 mb-1"
+                  >
+                    Railway Zone
+                  </label>
+                  <select
+                    id="zone-filter"
+                    value={selectedZone}
+                    onChange={(e) => handleZoneChange(e.target.value)}
+                    className="w-full px-2.5 py-2 rounded-lg bg-[#0B111A] border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-500"
+                  >
+                    <option value="ALL">All 16 Zones</option>
+                    {RAILWAY_ZONES.map((z) => (
+                      <option key={z.code} value={z.code}>
+                        {z.name}
+                      </option>
+                    ))}
+                  </select>
+                </div>
               </div>
             </div>
 
@@ -430,7 +494,7 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
               <span className="tabular-nums">{filteredStations.length} shown</span>
             </div>
 
-            <div className="flex-1 overflow-y-auto max-h-[440px] space-y-2 pr-1">
+            <div className="flex-1 overflow-y-auto max-h-[450px] space-y-2 pr-1">
               {filteredStations.length === 0 ? (
                 <div className="text-sm text-slate-400 py-8 text-center">
                   No stations match your search. Clear filters to view all stations.
@@ -450,9 +514,7 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                       }`}
                     >
                       <div className="flex items-center justify-between gap-2">
-                        <span className="font-medium text-sm truncate">
-                          {st.name}
-                        </span>
+                        <span className="font-medium text-sm truncate">{st.name}</span>
                         <span className="font-mono text-xs font-semibold text-amber-400 shrink-0">
                           {st.code}
                         </span>
@@ -460,14 +522,18 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                       <div className="text-xs text-slate-400 mt-1 flex flex-wrap items-center gap-1.5">
                         <span>{st.state}</span>
                         <span aria-hidden="true">·</span>
-                        <span>{st.platforms} Platforms</span>
+                        <span>{st.zoneCode}</span>
+                        <span aria-hidden="true">·</span>
+                        <span>{st.platforms} PF</span>
                         <span aria-hidden="true">·</span>
                         <span
                           className={
                             st.difficulty === 'BEGINNER'
                               ? 'text-emerald-400'
-                              : st.difficulty === 'STANDARD'
+                              : st.difficulty === 'INTERMEDIATE'
                               ? 'text-amber-400'
+                              : st.difficulty === 'ADVANCED'
+                              ? 'text-orange-400'
                               : 'text-red-400'
                           }
                         >
@@ -481,9 +547,71 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
             </div>
           </section>
 
-          {/* Right: Selected Station Briefing & Simulation Launch (3 cols) */}
-          <section className="lg:col-span-3 rounded-xl border border-slate-800 bg-[#111827] p-5 flex flex-col justify-between gap-5">
-            <div className="space-y-4">
+          {/* Right: Station Briefing, Scenario / Mode & Launch (3 cols) */}
+          <section className="lg:col-span-3 rounded-xl border border-slate-800 bg-[#111827] p-5 flex flex-col justify-between gap-4">
+            <div className="space-y-3.5">
+              {/* Mode Tabs: Free Play vs 10 Scenarios */}
+              <div className="grid grid-cols-2 gap-1 p-1 bg-[#0B111A] rounded-lg border border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => setLaunchMode('FREE_PLAY')}
+                  className={`py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                    launchMode === 'FREE_PLAY'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  Free Play
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLaunchMode('SCENARIO');
+                    handleSelectScenario(selectedScenario);
+                  }}
+                  className={`py-1.5 rounded-md text-xs font-semibold cursor-pointer ${
+                    launchMode === 'SCENARIO'
+                      ? 'bg-amber-500 text-slate-950'
+                      : 'text-slate-400 hover:text-white'
+                  }`}
+                >
+                  10 Scenarios
+                </button>
+              </div>
+
+              {launchMode === 'SCENARIO' && (
+                <div className="space-y-2">
+                  <label
+                    htmlFor="scenario-select"
+                    className="block text-[11px] font-medium text-slate-400"
+                  >
+                    Choose Operational Scenario
+                  </label>
+                  <select
+                    id="scenario-select"
+                    value={selectedScenario.id}
+                    onChange={(e) => {
+                      const sc = SIMULATION_SCENARIOS.find((x) => x.id === e.target.value);
+                      if (sc) handleSelectScenario(sc);
+                    }}
+                    className="w-full px-2.5 py-2 rounded-lg bg-[#0B111A] border border-slate-700 text-xs text-white focus:outline-none focus:border-amber-500"
+                  >
+                    {SIMULATION_SCENARIOS.map((sc) => (
+                      <option key={sc.id} value={sc.id}>
+                        {sc.title} ({sc.difficulty})
+                      </option>
+                    ))}
+                  </select>
+                  <div className="p-2.5 rounded-lg bg-[#0B111A] border border-amber-500/30 text-[11px] space-y-1">
+                    <div className="font-semibold text-amber-300">{selectedScenario.subtitle}</div>
+                    <p className="text-slate-300 leading-relaxed">{selectedScenario.briefing}</p>
+                    <div className="text-slate-400 font-mono">
+                      Target: {selectedScenario.objectiveTrains} trains · Rec: {selectedScenario.recommendedStationCode}
+                    </div>
+                  </div>
+                </div>
+              )}
+
               <div>
                 <div className="flex items-center justify-between gap-2">
                   <span className="font-mono text-sm font-bold text-amber-400">
@@ -491,48 +619,16 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                   </span>
                   <span className="text-xs text-slate-400">{selectedStation.hindiName}</span>
                 </div>
-                <h2 className="font-display text-xl font-bold text-white mt-1">
+                <h2 className="font-display text-lg font-bold text-white mt-0.5">
                   {selectedStation.name}
                 </h2>
-                <div className="text-xs text-slate-400 mt-1">
+                <div className="text-xs text-slate-400 mt-0.5">
                   {selectedStation.state} · {selectedStation.zone}
                 </div>
               </div>
 
-              <p className="text-xs sm:text-sm text-slate-300 leading-relaxed">
-                {selectedStation.description}
-              </p>
-
-              {/* Station Infrastructure Specs */}
-              <div className="border-t border-b border-slate-800 py-3 space-y-2 text-xs">
-                <div className="flex justify-between gap-2">
-                  <span className="text-slate-400">Platforms</span>
-                  <span className="font-mono text-white tabular-nums">
-                    {selectedStation.platforms} Tracks
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-slate-400">Traffic Density</span>
-                  <span className="font-mono text-white tabular-nums">
-                    ~{selectedStation.trafficPerHour} trains/hr
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-slate-400">UP Corridor</span>
-                  <span className="text-slate-200 text-right truncate max-w-[160px]">
-                    {selectedStation.upCorridor}
-                  </span>
-                </div>
-                <div className="flex justify-between gap-2">
-                  <span className="text-slate-400">DOWN Corridor</span>
-                  <span className="text-slate-200 text-right truncate max-w-[160px]">
-                    {selectedStation.downCorridor}
-                  </span>
-                </div>
-              </div>
-
               {/* Infrastructure Realism Disclosure */}
-              <div className="p-3 rounded-lg bg-[#0B111A] border border-slate-800 text-xs space-y-1">
+              <div className="p-2.5 rounded-lg bg-[#0B111A] border border-slate-800 text-xs space-y-1">
                 <div className="flex items-center gap-1.5 font-medium text-slate-200">
                   {selectedStation.infrastructureStatus === 'VERIFIED_PROFILE' ? (
                     <ShieldCheck className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
@@ -550,94 +646,127 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
                 </p>
               </div>
 
-              {/* Shift Difficulty & Weather */}
-              <div className="space-y-3">
+              {/* Difficulty, Weather & Time of Day */}
+              <div className="space-y-2.5">
                 <div>
-                  <span className="block text-xs font-medium text-slate-400 mb-1.5">
-                    Shift Difficulty
+                  <span className="block text-[11px] font-medium text-slate-400 mb-1">
+                    Difficulty Level
                   </span>
-                  <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B111A] rounded-lg border border-slate-800">
-                    {(['BEGINNER', 'STANDARD', 'EXPERT'] as DifficultyLevel[]).map((lvl) => (
+                  <div className="grid grid-cols-4 gap-1 p-1 bg-[#0B111A] rounded-lg border border-slate-800">
+                    {(['BEGINNER', 'INTERMEDIATE', 'ADVANCED', 'EXPERT'] as DifficultyLevel[]).map(
+                      (lvl) => (
+                        <button
+                          key={lvl}
+                          type="button"
+                          onClick={() => setDifficulty(lvl)}
+                          className={`py-1.5 text-[10px] font-medium rounded transition-colors cursor-pointer ${
+                            difficulty === lvl
+                              ? 'bg-amber-500 text-slate-950 font-bold'
+                              : 'text-slate-400 hover:text-white'
+                          }`}
+                        >
+                          {lvl === 'BEGINNER'
+                            ? 'Beg'
+                            : lvl === 'INTERMEDIATE'
+                            ? 'Int'
+                            : lvl === 'ADVANCED'
+                            ? 'Adv'
+                            : 'Exp'}
+                        </button>
+                      )
+                    )}
+                  </div>
+                </div>
+
+                <div>
+                  <span className="block text-[11px] font-medium text-slate-400 mb-1">
+                    Weather
+                  </span>
+                  <div className="grid grid-cols-4 gap-1 p-1 bg-[#0B111A] rounded-lg border border-slate-800">
+                    {(
+                      [
+                        { id: 'CLEAR', label: 'Clear', Icon: Sun },
+                        { id: 'RAIN', label: 'Rain', Icon: CloudRain },
+                        { id: 'HEAVY_RAIN', label: 'Storm', Icon: CloudRainWind },
+                        { id: 'FOG', label: 'Fog', Icon: CloudFog },
+                      ] as const
+                    ).map(({ id, label, Icon }) => (
                       <button
-                        key={lvl}
+                        key={id}
                         type="button"
-                        onClick={() => setDifficulty(lvl)}
-                        className={`py-1.5 text-xs font-medium rounded-md transition-colors cursor-pointer ${
-                          difficulty === lvl
-                            ? 'bg-amber-500 text-slate-950 font-semibold'
+                        onClick={() => setWeather(id)}
+                        className={`py-1.5 px-1 text-[10px] font-medium rounded inline-flex items-center justify-center gap-1 cursor-pointer ${
+                          weather === id
+                            ? 'bg-slate-700 text-white'
                             : 'text-slate-400 hover:text-white'
                         }`}
                       >
-                        {lvl === 'BEGINNER'
-                          ? 'Beginner'
-                          : lvl === 'STANDARD'
-                          ? 'Standard'
-                          : 'Expert'}
+                        <Icon className="w-3 h-3 shrink-0" />
+                        <span>{label}</span>
                       </button>
                     ))}
                   </div>
                 </div>
 
                 <div>
-                  <span className="block text-xs font-medium text-slate-400 mb-1.5">
-                    Weather Condition
+                  <span className="block text-[11px] font-medium text-slate-400 mb-1">
+                    Time of Day
                   </span>
-                  <div className="grid grid-cols-3 gap-1 p-1 bg-[#0B111A] rounded-lg border border-slate-800">
-                    <button
-                      type="button"
-                      onClick={() => setWeather('CLEAR')}
-                      className={`py-1.5 px-1 text-xs font-medium rounded-md inline-flex items-center justify-center gap-1 cursor-pointer ${
-                        weather === 'CLEAR'
-                          ? 'bg-slate-700 text-white'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      <Sun className="w-3.5 h-3.5" />
-                      <span>Clear</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setWeather('MONSOON_RAIN')}
-                      className={`py-1.5 px-1 text-xs font-medium rounded-md inline-flex items-center justify-center gap-1 cursor-pointer ${
-                        weather === 'MONSOON_RAIN'
-                          ? 'bg-slate-700 text-white'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      <CloudRain className="w-3.5 h-3.5" />
-                      <span>Rain</span>
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => setWeather('WINTER_FOG')}
-                      className={`py-1.5 px-1 text-xs font-medium rounded-md inline-flex items-center justify-center gap-1 cursor-pointer ${
-                        weather === 'WINTER_FOG'
-                          ? 'bg-slate-700 text-white'
-                          : 'text-slate-400 hover:text-white'
-                      }`}
-                    >
-                      <CloudFog className="w-3.5 h-3.5" />
-                      <span>Fog</span>
-                    </button>
+                  <div className="grid grid-cols-4 gap-1 p-1 bg-[#0B111A] rounded-lg border border-slate-800">
+                    {(
+                      [
+                        { id: 'MORNING', label: 'Morn', Icon: Sunrise },
+                        { id: 'AFTERNOON', label: 'Noon', Icon: Sun },
+                        { id: 'EVENING', label: 'Eve', Icon: Sunset },
+                        { id: 'NIGHT', label: 'Night', Icon: Moon },
+                      ] as const
+                    ).map(({ id, label, Icon }) => (
+                      <button
+                        key={id}
+                        type="button"
+                        onClick={() => setTimeOfDay(id)}
+                        className={`py-1.5 px-1 text-[10px] font-medium rounded inline-flex items-center justify-center gap-1 cursor-pointer ${
+                          timeOfDay === id
+                            ? 'bg-slate-700 text-white'
+                            : 'text-slate-400 hover:text-white'
+                        }`}
+                      >
+                        <Icon className="w-3 h-3 shrink-0" />
+                        <span>{label}</span>
+                      </button>
+                    ))}
                   </div>
                 </div>
               </div>
             </div>
 
             {/* Action Buttons */}
-            <div className="space-y-2.5 pt-2">
+            <div className="space-y-2 pt-1">
               <button
                 type="button"
-                onClick={() => onStartStation(selectedStation, difficulty, weather, false)}
+                onClick={() =>
+                  onStartStation(
+                    selectedStation,
+                    difficulty,
+                    weather,
+                    false,
+                    timeOfDay,
+                    launchMode === 'SCENARIO' ? selectedScenario : null
+                  )
+                }
                 className="w-full py-3 px-4 rounded-lg bg-amber-500 hover:bg-amber-400 text-slate-950 font-display font-bold text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <Play className="w-4 h-4 fill-current" />
-                <span>Start Station Master Shift</span>
+                <span>
+                  {launchMode === 'SCENARIO' ? 'Start Scenario Shift' : 'Start Station Master Shift'}
+                </span>
               </button>
 
               <button
                 type="button"
-                onClick={() => onStartStation(selectedStation, 'BEGINNER', 'CLEAR', true)}
+                onClick={() =>
+                  onStartStation(selectedStation, 'BEGINNER', 'CLEAR', true, 'MORNING', null)
+                }
                 className="w-full py-2.5 px-4 rounded-lg border border-slate-700 bg-slate-800/60 hover:bg-slate-800 text-slate-200 font-medium text-xs sm:text-sm inline-flex items-center justify-center gap-2 transition-colors cursor-pointer"
               >
                 <GraduationCap className="w-4 h-4 text-emerald-400" />
@@ -647,7 +776,6 @@ export const StationSelector: React.FC<StationSelectorProps> = ({
           </section>
         </div>
 
-        {/* Bottom quick info */}
         <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 border-t border-slate-800/70 pt-3">
           <div className="flex items-center gap-2">
             <MapPin className="w-3.5 h-3.5 text-slate-400" />

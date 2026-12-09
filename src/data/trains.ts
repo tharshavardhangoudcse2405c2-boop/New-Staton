@@ -210,4 +210,15 @@ export const INDIAN_TRAINS_CATALOG: TrainTemplate[] = [
     origin: 'JNPT Port Yard',
     destination: 'Tughlakabad ICD',
   },
+  {
+    number: '04022',
+    name: 'Festival Special Express',
+    category: 'EXPRESS',
+    locoClass: 'WAP-7',
+    maxSpeedKmh: 110,
+    lengthCoaches: 22,
+    defaultStopMinutes: 4,
+    origin: 'Patna Jn',
+    destination: 'Anand Vihar (T)',
+  },
 ];

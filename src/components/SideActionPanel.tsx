@@ -1,5 +1,15 @@
 import React, { useState } from 'react';
-import { CheckCircle2, Clock, Compass, ShieldAlert, TrainFront, XCircle } from 'lucide-react';
+import {
+  Activity,
+  AlertOctagon,
+  CheckCircle2,
+  Clock,
+  Compass,
+  ShieldAlert,
+  TrainFront,
+  XCircle,
+} from 'lucide-react';
+import { analyzeTrafficRecommendations } from '../engine/routePlannerAI';
 import { formatSimTime } from '../engine/safetyEngine';
 import { ActiveTrain, RouteProposal, SimulationState } from '../engine/types';
 
@@ -9,13 +19,15 @@ interface SideActionPanelProps {
   onAcceptRoute: (proposalId: string) => void;
   onRejectRoute: (proposalId: string) => void;
   onSelectTrain: (trainId: string) => void;
+  onResolveIncident: (incidentId: string, actionId: string) => void;
 }
 
 function formatShortHHMM(sec: number): string {
   return formatSimTime(sec).slice(0, 5);
 }
 
-function formatStatusLabel(status: ActiveTrain['status']): string {
+function formatStatusLabel(status: ActiveTrain['status'], brokenDown?: boolean): string {
+  if (brokenDown) return 'Locomotive Fault / Halted';
   switch (status) {
     case 'APPROACHING':
       return 'Approaching Outer';
@@ -44,34 +56,37 @@ export const SideActionPanel: React.FC<SideActionPanelProps> = ({
   onAcceptRoute,
   onRejectRoute,
   onSelectTrain,
+  onResolveIncident,
 }) => {
-  const [activeTab, setActiveTab] = useState<'ROUTES' | 'TRAINS' | 'EVENTS'>('ROUTES');
+  const [activeTab, setActiveTab] = useState<'ROUTES' | 'TRAINS' | 'TRAFFIC' | 'EVENTS'>('ROUTES');
 
   const pendingProposals: RouteProposal[] = state.proposals.filter(
     (p) => p.status === 'PROPOSED'
   );
+  const activeIncidents = state.incidents.filter((i) => !i.resolved);
+  const recommendations = analyzeTrafficRecommendations(state);
   const selectedTrain =
     state.trains.find((t) => t.id === state.selectedTrainId) ?? state.trains[0] ?? null;
 
   return (
     <aside className="rounded-xl border border-slate-800 bg-[#111827] flex flex-col h-full overflow-hidden">
       {/* Segmented Panel Tabs */}
-      <div className="p-2 border-b border-slate-800 bg-[#0B111A] grid grid-cols-3 gap-1">
+      <div className="p-2 border-b border-slate-800 bg-[#0B111A] grid grid-cols-4 gap-1">
         <button
           type="button"
           onClick={() => setActiveTab('ROUTES')}
-          className={`py-2 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+          className={`py-2 px-1.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
             activeTab === 'ROUTES'
               ? 'bg-amber-500 text-slate-950 font-semibold'
               : 'text-slate-300 hover:text-white'
           }`}
         >
-          AI Routes ({pendingProposals.length})
+          Routes ({pendingProposals.length})
         </button>
         <button
           type="button"
           onClick={() => setActiveTab('TRAINS')}
-          className={`py-2 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+          className={`py-2 px-1.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
             activeTab === 'TRAINS'
               ? 'bg-amber-500 text-slate-950 font-semibold'
               : 'text-slate-300 hover:text-white'
@@ -81,8 +96,21 @@ export const SideActionPanel: React.FC<SideActionPanelProps> = ({
         </button>
         <button
           type="button"
+          onClick={() => setActiveTab('TRAFFIC')}
+          className={`py-2 px-1.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
+            activeTab === 'TRAFFIC'
+              ? 'bg-amber-500 text-slate-950 font-semibold'
+              : activeIncidents.length > 0
+              ? 'text-red-300 bg-red-500/15 border border-red-500/40'
+              : 'text-slate-300 hover:text-white'
+          }`}
+        >
+          {activeIncidents.length > 0 ? `Alerts (${activeIncidents.length})` : 'Traffic AI'}
+        </button>
+        <button
+          type="button"
           onClick={() => setActiveTab('EVENTS')}
-          className={`py-2 px-2 rounded-md text-xs font-medium transition-colors whitespace-nowrap cursor-pointer ${
+          className={`py-2 px-1.5 rounded-md text-[11px] font-medium transition-colors whitespace-nowrap cursor-pointer ${
             activeTab === 'EVENTS'
               ? 'bg-amber-500 text-slate-950 font-semibold'
               : 'text-slate-300 hover:text-white'
@@ -112,7 +140,7 @@ export const SideActionPanel: React.FC<SideActionPanelProps> = ({
                   No Pending Route Proposals
                 </div>
                 <p className="text-xs text-slate-400">
-                  AI automatically proposes routes when trains approach outer signals or request departure.
+                  AI automatically proposes safe routes when trains approach outer signals or request departure.
                 </p>
               </div>
             ) : (
@@ -149,7 +177,7 @@ export const SideActionPanel: React.FC<SideActionPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => onAcceptRoute(prop.id)}
-                      className="py-2.5 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      className="min-h-[44px] py-2 px-3 rounded-lg bg-emerald-500 hover:bg-emerald-400 text-slate-950 font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <CheckCircle2 className="w-4 h-4" />
                       <span>ACCEPT ROUTE</span>
@@ -157,7 +185,7 @@ export const SideActionPanel: React.FC<SideActionPanelProps> = ({
                     <button
                       type="button"
                       onClick={() => onRejectRoute(prop.id)}
-                      className="py-2.5 px-3 rounded-lg border border-red-500/50 bg-red-500/10 hover:bg-red-500/20 text-red-300 font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
+                      className="min-h-[44px] py-2 px-3 rounded-lg border border-red-500/50 bg-red-500/10 hover:bg-red-500/20 text-red-300 font-bold text-xs inline-flex items-center justify-center gap-1.5 transition-colors cursor-pointer"
                     >
                       <XCircle className="w-4 h-4" />
                       <span>REJECT ROUTE</span>
@@ -167,11 +195,10 @@ export const SideActionPanel: React.FC<SideActionPanelProps> = ({
               ))
             )}
 
-            {/* Quick Active Train Summary Card inside Routes tab so players always see current train info */}
             {selectedTrain && (
               <div className="pt-2 border-t border-slate-800 space-y-2">
                 <div className="text-xs font-medium text-slate-400">
-                  Selected Train Status
+                  Selected Train Telemetry
                 </div>
                 <TrainInfoCard train={selectedTrain} state={state} />
               </div>
@@ -211,7 +238,7 @@ export const SideActionPanel: React.FC<SideActionPanelProps> = ({
                       {tr.name}
                     </div>
                     <div className="text-[11px] text-slate-400 mt-1">
-                      {formatStatusLabel(tr.status)}
+                      {formatStatusLabel(tr.status, tr.brokenDown)}
                       {tr.assignedPlatform ? ` · PF-${tr.assignedPlatform}` : ''}
                     </div>
                   </button>
@@ -224,6 +251,91 @@ export const SideActionPanel: React.FC<SideActionPanelProps> = ({
                 <TrainInfoCard train={selectedTrain} state={state} />
               </div>
             )}
+          </div>
+        )}
+
+        {activeTab === 'TRAFFIC' && (
+          <div className="space-y-4">
+            {/* Active Incidents / Emergencies */}
+            <div className="space-y-2.5">
+              <div className="flex items-center justify-between text-xs font-display font-semibold text-slate-200">
+                <span className="flex items-center gap-1.5">
+                  <AlertOctagon
+                    className={`w-4 h-4 ${
+                      activeIncidents.length > 0 ? 'text-red-400' : 'text-emerald-400'
+                    }`}
+                  />
+                  <span>Active Incidents & Faults</span>
+                </span>
+                <span className="font-mono text-[11px] text-slate-400">
+                  {activeIncidents.length} active
+                </span>
+              </div>
+
+              {activeIncidents.length === 0 ? (
+                <div className="p-3 rounded-lg border border-slate-800 bg-[#0B111A] text-xs text-slate-400">
+                  All signals, point machines, tracks, and OHE power lines are operating normally.
+                </div>
+              ) : (
+                activeIncidents.map((inc) => (
+                  <div
+                    key={inc.id}
+                    className="p-3.5 rounded-lg border border-red-500/50 bg-red-950/20 space-y-2.5"
+                  >
+                    <div>
+                      <div className="font-display font-bold text-xs text-red-300">
+                        {inc.title}
+                      </div>
+                      <p className="text-xs text-slate-200 mt-1 leading-relaxed">
+                        {inc.description}
+                      </p>
+                      <p className="text-[11px] text-amber-200/90 mt-1 leading-relaxed">
+                        AI Advice: {inc.aiAdvice}
+                      </p>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      {inc.actions.map((act) => (
+                        <button
+                          key={act.id}
+                          type="button"
+                          onClick={() => onResolveIncident(inc.id, act.id)}
+                          className="w-full py-2 px-3 rounded-md bg-amber-500 hover:bg-amber-400 text-slate-950 font-semibold text-xs text-left cursor-pointer transition-colors"
+                        >
+                          {act.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                ))
+              )}
+            </div>
+
+            {/* AI Traffic Flow & Overtake Assistant */}
+            <div className="space-y-2 border-t border-slate-800 pt-3">
+              <div className="flex items-center gap-1.5 text-xs font-display font-semibold text-slate-200">
+                <Activity className="w-4 h-4 text-amber-400" />
+                <span>AI Traffic Analysis Assistant</span>
+              </div>
+              {recommendations.map((rec) => (
+                <div
+                  key={rec.id}
+                  className={`p-3 rounded-lg border text-xs space-y-1 ${
+                    rec.severity === 'WARNING'
+                      ? 'border-amber-500/40 bg-amber-500/10'
+                      : 'border-slate-800 bg-[#0B111A]'
+                  }`}
+                >
+                  <div
+                    className={`font-semibold ${
+                      rec.severity === 'WARNING' ? 'text-amber-300' : 'text-emerald-300'
+                    }`}
+                  >
+                    {rec.title}
+                  </div>
+                  <p className="text-slate-300 leading-relaxed">{rec.detail}</p>
+                </div>
+              ))}
+            </div>
           </div>
         )}
 
@@ -268,7 +380,7 @@ const TrainInfoCard: React.FC<{ train: ActiveTrain; state: SimulationState }> = 
   return (
     <div className="p-3 rounded-lg border border-slate-800 bg-[#0B111A] text-xs space-y-2">
       <div className="flex items-center justify-between gap-2">
-        <div className="flex items-center gap-1.5 font-semibold text-white">
+        <div className="flex items-center gap-1.5 font-semibold text-white min-w-0">
           <TrainFront className="w-3.5 h-3.5 text-amber-400 shrink-0" />
           <span className="truncate">
             {train.number} {train.name}
@@ -281,14 +393,18 @@ const TrainInfoCard: React.FC<{ train: ActiveTrain; state: SimulationState }> = 
 
       <div className="grid grid-cols-2 gap-x-3 gap-y-1.5 text-[11px] pt-1 border-t border-slate-800/80">
         <div>
-          <span className="text-slate-500 block">Current Location</span>
-          <span className="text-slate-200 font-medium truncate block">
-            {seg?.label ?? train.currentSegmentId}
-          </span>
+          <span className="text-slate-500 block">Origin</span>
+          <span className="text-slate-200 font-medium truncate block">{train.origin}</span>
         </div>
         <div>
           <span className="text-slate-500 block">Destination</span>
           <span className="text-slate-200 font-medium truncate block">{train.destination}</span>
+        </div>
+        <div>
+          <span className="text-slate-500 block">Current Location</span>
+          <span className="text-slate-200 font-medium truncate block">
+            {seg?.label ?? train.currentSegmentId}
+          </span>
         </div>
         <div>
           <span className="text-slate-500 block">Speed</span>
@@ -303,15 +419,21 @@ const TrainInfoCard: React.FC<{ train: ActiveTrain; state: SimulationState }> = 
           </span>
         </div>
         <div>
-          <span className="text-slate-500 block">Arr / Dep</span>
+          <span className="text-slate-500 block">Sched Arr / Est Arr</span>
           <span className="text-slate-200 font-mono tabular-nums">
-            {formatShortHHMM(train.scheduledArrivalSec)} / {formatShortHHMM(train.scheduledDepartureSec)}
+            {formatShortHHMM(train.scheduledArrivalSec)} / {formatShortHHMM(train.estimatedArrivalSec)}
           </span>
         </div>
         <div>
-          <span className="text-slate-500 block">Operational Status</span>
+          <span className="text-slate-500 block">Sched Dep</span>
+          <span className="text-slate-200 font-mono tabular-nums">
+            {formatShortHHMM(train.scheduledDepartureSec)}
+          </span>
+        </div>
+        <div>
+          <span className="text-slate-500 block">Status</span>
           <span className="text-amber-300 font-medium truncate block">
-            {formatStatusLabel(train.status)}
+            {formatStatusLabel(train.status, train.brokenDown)}
           </span>
         </div>
       </div>
@@ -320,7 +442,7 @@ const TrainInfoCard: React.FC<{ train: ActiveTrain; state: SimulationState }> = 
         <div className="flex items-center gap-1.5 text-[11px] text-emerald-300 pt-1 border-t border-slate-800/80">
           <Clock className="w-3.5 h-3.5" />
           <span className="tabular-nums">
-            Boarding complete in {Math.ceil(train.dwellRemainingSec)}s
+            Departure countdown: {Math.ceil(train.dwellRemainingSec)}s
           </span>
         </div>
       )}
